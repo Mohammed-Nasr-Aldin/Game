@@ -15,7 +15,7 @@ function seeded(seed) {
   };
 }
 
-function floorTexture(map) {
+export function floorTexture(map, repeat = ARENA / 16) {
   const c = document.createElement('canvas');
   c.width = c.height = 512;
   const g = c.getContext('2d');
@@ -38,9 +38,43 @@ function floorTexture(map) {
   }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(ARENA / 16, ARENA / 16);
+  t.repeat.set(repeat, repeat);
   t.anisotropy = 8;
   return t;
+}
+
+// Parts of one prop, sized for a collider of radius 1 and height 5
+function propParts(map) {
+  if (map.prop === 'tree') {
+    return [
+      { geo: new THREE.CylinderGeometry(0.45, 1, 1, 7), y: 0.5, sy: 1, solid: true },
+      { geo: new THREE.ConeGeometry(1.7, 0.55, 8), y: 0.85, sy: 1, glow: true },
+      { geo: new THREE.ConeGeometry(1.25, 0.5, 8), y: 1.15, sy: 1, glow: true },
+    ];
+  }
+  if (map.prop === 'spike') {
+    return [
+      { geo: new THREE.ConeGeometry(1, 1.4, 5), y: 0.7, sy: 1, solid: true },
+      { geo: new THREE.TetrahedronGeometry(0.45), y: 1.65, sy: 0.4, glow: true },
+    ];
+  }
+  return [
+    { geo: new THREE.CylinderGeometry(0.75, 1, 1, 8), y: 0.5, sy: 1, solid: true },
+    { geo: new THREE.OctahedronGeometry(0.4), y: 1.25, sy: 0.4, glow: true },
+  ];
+}
+
+export function buildProp(map, color) {
+  const group = new THREE.Group();
+  const solid = mat(map.stone, 0.05);
+  const glow = mat(color, map.prop === 'tree' ? 0.45 : 1.2);
+  for (const part of propParts(map)) {
+    const mesh = new THREE.Mesh(part.geo, part.solid ? solid : glow);
+    mesh.position.y = part.y * 4;
+    mesh.scale.set(1, part.sy * 4, 1);
+    group.add(mesh);
+  }
+  return group;
 }
 
 export function buildWorld(scene, map) {
@@ -103,16 +137,15 @@ export function buildWorld(scene, map) {
     return mesh;
   };
   // The visual base is exactly as wide as the collider
-  instanced(new THREE.CylinderGeometry(0.75, 1, 1, 8), stone, obstacles, (o, d) => {
-    d.position.set(o.x, o.h / 2, o.z);
-    d.scale.set(o.r, o.h, o.r);
-  });
+  const parts = propParts(map);
+  const place = (part) => (o, d) => {
+    d.position.set(o.x, o.h * part.y, o.z);
+    d.scale.set(o.r, o.h * part.sy, o.r);
+  };
+  parts.filter((p) => p.solid).forEach((p) => instanced(p.geo, stone, obstacles, place(p)));
   glowMats.forEach((m, k) => {
     const list = obstacles.filter((_, i) => i % glowMats.length === k);
-    instanced(new THREE.OctahedronGeometry(1), m, list, (o, d) => {
-      d.position.set(o.x, o.h + 1.2, o.z);
-      d.scale.set(o.r * 0.35, o.r * 0.8, o.r * 0.35);
-    });
+    parts.filter((p) => p.glow).forEach((p) => instanced(p.geo, m, list, place(p)));
     instanced(new THREE.TorusGeometry(1, 0.05, 6, 32), m, list, (o, d) => {
       d.position.set(o.x, 0.12, o.z);
       d.rotation.set(Math.PI / 2, 0, 0);

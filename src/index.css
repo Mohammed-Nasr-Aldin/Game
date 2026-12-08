@@ -259,3 +259,9 @@ button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 .skin-pick button.on{border-color:var(--hc);box-shadow:0 0 16px var(--hc)}
 .skin-pick i{width:12px;height:12px;border-radius:50%}
 .skin-pick i.prism{background:conic-gradient(#27c8ff,#2dff8f,#ff2ea6,#b45bff,#27c8ff)!important;animation:spin 3s linear infinite}
+
+/* ===================== Level up animation ===================== */
+.level-title{animation:levelIn .6s cubic-bezier(.2,1.6,.4,1) both}
+@keyframes levelIn{from{opacity:0;transform:scale(3);letter-spacing:.6em}}
+.cards .card{animation:cardIn .5s ease backwards}
+@keyframes cardIn{from{opacity:0;transform:translateY(60px) rotateX(70deg)}}

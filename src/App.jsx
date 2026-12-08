@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createGame } from './game/Game.js';
 import { Preview } from './game/Preview.js';
+import { ArenaPreview } from './game/ArenaPreview.js';
 import { HEROES, MAPS, DIFFS } from './game/config.js';
 
 // Default HUD values used before the game sends its first update
@@ -45,6 +46,23 @@ function HeroPreview({ idx, skin }) {
   }, [idx, skin]);
 
   return <div className="pv" ref={el} />;
+}
+
+function ArenaStage({ idx }) {
+  const el = useRef(null);
+  const preview = useRef(null);
+
+  useEffect(() => {
+    const p = new ArenaPreview(el.current, idx);
+    preview.current = p;
+    return () => p.dispose();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (preview.current) preview.current.set(idx);
+  }, [idx]);
+
+  return <div className="pv arena-pv" ref={el} />;
 }
 
 // ---------------------------------------------------------------------
@@ -133,6 +151,7 @@ function Menu({ cfg, pick, best, start }) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const touch = isTouch();
+  const [view, setView] = useState('hero');
 
   // Keyboard navigation: arrows switch heroes, Enter starts the game
   useEffect(() => {
@@ -165,9 +184,11 @@ function Menu({ cfg, pick, best, start }) {
           <div className="ring ring-a" />
           <div className="ring ring-b" />
           <div className="beam" key={'beam-' + hero.id} />
-          <HeroPreview idx={cfg.hero} skin={cfg.skin} />
+          {view === 'hero'
+            ? <HeroPreview idx={cfg.hero} skin={cfg.skin} />
+            : <ArenaStage idx={cfg.map} />}
           <div className="platform" />
-          <div className="stage-name" key={'name-' + hero.id}>{hero.n}</div>
+          <div className="stage-name" key={view + hero.id + map.id}>{view === 'hero' ? hero.n : map.n}</div>
 
           <div className="skin-pick">
             {hero.skins.map((s, i) => (
@@ -184,7 +205,7 @@ function Menu({ cfg, pick, best, start }) {
                 key={h.id}
                 className={'hero-card' + (cfg.hero === i ? ' on' : '')}
                 style={{ '--c': h.css }}
-                onClick={() => pick('hero', i)}
+                onClick={() => { pick('hero', i); setView('hero'); }}
                 aria-pressed={cfg.hero === i}
               >
                 <i />
@@ -201,7 +222,7 @@ function Menu({ cfg, pick, best, start }) {
               key={m.id}
               className={'map' + (cfg.map === i ? ' on' : '')}
               style={{ '--a': m.css[0], '--b': m.css[1] }}
-              onClick={() => pick('map', i)}
+              onClick={() => { pick('map', i); setView('map'); }}
             >
               <b>{m.n}</b>
               <small>{m.d}</small>
@@ -385,7 +406,7 @@ export default function App() {
               <div className="right">
                 <div>WAVE <b>{hud.wave}</b> · SCORE <b>{hud.sc}</b></div>
                 <canvas ref={mini} className={'mini' + (bigMap ? ' big' : '')} width={256} height={256} />
-                {!touch && <small className="hint">M - ENLARGE MAP</small>}
+                {!touch && <small className="hint">M - MAP · N - SOUND</small>}
               </div>
             </div>
             {hud.boss >= 0 && (
@@ -426,11 +447,11 @@ export default function App() {
 
           {upgrades && (
             <div className="ov">
-              <h2>LEVEL {hud.lv}</h2>
+              <h2 className="level-title">LEVEL {hud.lv}</h2>
               <p>Choose an upgrade</p>
               <div className="cards">
                 {upgrades.map((u, i) => (
-                  <button key={i} className="card" onClick={() => { u.f(); setUpgrades(null); }}>
+                  <button key={i} className="card" style={{ animationDelay: i * 0.12 + 's' }} onClick={() => { u.f(); setUpgrades(null); }}>
                     <b>{u.n}</b>
                     <span>{u.d}</span>
                   </button>

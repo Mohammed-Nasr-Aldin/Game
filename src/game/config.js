@@ -65,11 +65,20 @@ export const HEROES = [
 ];
 
 export const MAPS = [
-  { id: 'rift', n: 'ECLIPSE RIFT', d: 'Neon runes and plasma wells.', css: ['#12204a', '#2b0f4d'],
+  { id: 'rift', n: 'ECLIPSE RIFT', d: 'Neon storm. Faster monsters.', css: ['#12204a', '#2b0f4d'],
+    sky: 0x7080ff, fogNear: 42, fogFar: 95, prop: 'crystal', foe: { hp: 1, speed: 1.08, dmg: 1 },
+    weather: { rise: 0.9, sway: 0.6, size: 0.2, colors: [0x27c8ff, 0xff2ea6] },
+    music: { beat: 0.14, hat: 4, third: 1.2, notes: [55, 43.65, 65.41, 49] },
     floor: 0x0a0d18, line: '#1d4f8f', rune: '#6a2f8f', stone: 0x1a2036, glow: [0x27c8ff, 0xff2ea6, 0xb45bff], fog: 0x03040a, hazard: 'plasma' },
-  { id: 'ember', n: 'EMBER THRONE', d: 'Scorched ruins and lava lakes.', css: ['#4a1224', '#1c0a10'],
+  { id: 'ember', n: 'EMBER THRONE', d: 'Burning ruins. Monsters hit harder.', css: ['#4a1224', '#1c0a10'],
+    sky: 0xff7050, fogNear: 36, fogFar: 82, prop: 'spike', foe: { hp: 1, speed: 1, dmg: 1.3 },
+    weather: { rise: 3, sway: 1.4, size: 0.26, colors: [0xff7a2e, 0xffd24a, 0xff2ea6] },
+    music: { beat: 0.125, hat: 4, third: 1.19, notes: [41.2, 43.65, 41.2, 36.71] },
     floor: 0x120a0c, line: '#7a2440', rune: '#8a4a18', stone: 0x2a181c, glow: [0xff2ea6, 0xff7a2e, 0xffd24a], fog: 0x070203, hazard: 'lava' },
-  { id: 'jade', n: 'JADE WILDS', d: 'Ancient crystals over frozen ponds.', css: ['#0c4a36', '#0a2030'],
+  { id: 'jade', n: 'JADE WILDS', d: 'Spirit forest with ice. Tougher monsters.', css: ['#0c4a36', '#0a2030'],
+    sky: 0x60ffb0, fogNear: 40, fogFar: 90, prop: 'tree', foe: { hp: 1.35, speed: 0.9, dmg: 1 },
+    weather: { rise: -1.1, sway: 2, size: 0.3, colors: [0x2dff8f, 0xffffff, 0x27c8ff] },
+    music: { beat: 0.19, hat: 8, third: 1.26, notes: [65.41, 49, 55, 43.65] },
     floor: 0x07120f, line: '#1a7a52', rune: '#1d5f7a', stone: 0x142a26, glow: [0x2dff8f, 0x27c8ff, 0xb4ff4a], fog: 0x020706, hazard: 'ice' },
 ];
 

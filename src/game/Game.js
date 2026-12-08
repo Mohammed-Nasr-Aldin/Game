@@ -11,6 +11,7 @@ import { buildHero, buildEnemy, animateHero, disposeScene, mat } from './models.
 import { createParticles, createSound, createLightTrail } from './fx.js';
 import { buildWorld } from './world.js';
 import { createAbilities } from './abilities.js';
+import { createWeather } from './weather.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -23,7 +24,7 @@ export function createGame(mount, cfg, ui) {
   // ---------------- Scene, camera, lights ----------------
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(map.fog);
-  scene.fog = new THREE.Fog(map.fog, 42, 95);
+  scene.fog = new THREE.Fog(map.fog, map.fogNear, map.fogFar);
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 300);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -40,7 +41,7 @@ export function createGame(mount, cfg, ui) {
   const trail = createLightTrail(scene, 0x9fb8ff);
 
   // Dim world light + a soft light around the player only
-  scene.add(new THREE.HemisphereLight(0x8090c0, 0x202038, 0.9));
+  scene.add(new THREE.HemisphereLight(map.sky, 0x202038, 0.8));
   const moon = new THREE.DirectionalLight(0xb8d0ff, 0.5);
   moon.position.set(-20, 40, 20);
   scene.add(moon);
@@ -48,6 +49,8 @@ export function createGame(mount, cfg, ui) {
   scene.add(lamp);
 
   const world = buildWorld(scene, map);
+  const weather = createWeather(scene, map);
+  sound.music(map.music);
 
   // ---------------- State ----------------
   const skin = hero.skins[cfg.skin] || hero.skins[0];
@@ -55,7 +58,7 @@ export function createGame(mount, cfg, ui) {
   scene.add(model);
   const P = {
     x: HOME.x, z: HOME.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
-    dmg: 1, rate: 1, face: Math.PI, xp: 0, need: 40, lv: 1,
+    dmg: 1, rate: 1, face: Math.PI, xp: 0, need: 140, lv: 1,
     dash: 0, dashTime: 0, dx: 0, dz: -1, nova: 0, q: 0, ult: 0,
     shield: 0, boostSpeed: 0, boostPower: 0, fire: 0, hurt: 0,
     vx: 0, vz: 0, stride: 0, swing: 0, combo: 0,
@@ -66,7 +69,7 @@ export function createGame(mount, cfg, ui) {
   const pickups = [];
   const effects = [];
   let wave = 0, score = 0, kills = 0, nextWave = 3, paused = false, dead = false;
-  let pending = 0, levelDelay = 0, spawnTimer = 0;
+  let pending = 0, levelDelay = 0, spawnTimer = 0, levelGlow = 0;
   let charging = false, charge = 0, time = 0, hudTimer = 0, bannerKey = 0, hazard = '';
 
   const banner = (t, c) => ui.banner({ t, c, k: ++bannerKey });
@@ -117,15 +120,13 @@ export function createGame(mount, cfg, ui) {
 
   const onPointerDown = (e) => {
     if (e.target?.closest?.('button')) return;
-    if (e.pointerType === 'touch') {
+    if (e.pointerType !== 'touch') return;
+    {
       const name = e.clientX < innerWidth / 2 ? 'move' : 'aim';
       sticks[name] = { id: e.pointerId, ox: e.clientX, oy: e.clientY, x: 0, y: 0 };
       showStick(name === 'move' ? ui.jm : ui.ja, sticks[name]);
       return;
     }
-    setMouse(e);
-    if (e.button === 0) { mouseDown = true; clicked = true; }   // left button = normal attack
-    if (e.button === 2) charging = true;    // hold right button = heavy attack
   };
   const onPointerMove = (e) => {
     if (e.pointerType !== 'touch') { setMouse(e); return; }
@@ -147,11 +148,25 @@ export function createGame(mount, cfg, ui) {
       }
       return;
     }
+  };
+
+  // Mouse events (not pointer events) report each button even while others are held
+  const onMouseDown = (e) => {
+    if (e.target?.closest?.('button')) return;
+    e.preventDefault();
+    setMouse(e);
+    if (paused || dead) return;
+    if (e.button === 0) { mouseDown = true; clicked = true; }
+    if (e.button === 2) charging = true;
+  };
+  const onMouseUp = (e) => {
     if (e.button === 0) mouseDown = false;
     if (e.button === 2) releaseHeavy();
   };
   const onKeyDown = (e) => {
     keys[e.code] = true;
+    if (e.ctrlKey || e.altKey) e.preventDefault();
+    if (e.code === 'KeyN' && !e.repeat) sound.toggle();
     if (e.code === 'Space') { e.preventDefault(); dash(); }
     if (e.repeat) return;
     if (e.code === 'KeyQ') skill();
@@ -175,6 +190,8 @@ export function createGame(mount, cfg, ui) {
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerUp);
   window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('mouseup', onMouseUp);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur);
 
@@ -199,7 +216,7 @@ export function createGame(mount, cfg, ui) {
         a.size * (finisher ? 1.6 : 1), a.pierce + (finisher ? 1 : 0));
     }
     particles.burst(P.x + Math.sin(P.face) * 1.3, 1.6, P.z + Math.cos(P.face) * 1.3, skin.c1, finisher ? 9 : 4, 5, 0.7);
-    sound.play(finisher ? 420 : 640, 0.07, 'triangle', 0.025);
+    sound.shot(hero.id);
     P.swing = 0.16;
     P.fire = a.rate / P.rate;
   }
@@ -275,12 +292,12 @@ export function createGame(mount, cfg, ui) {
       gunner: { hp: 36, speed: 3.6, r: 0.9, dmg: 8, color: 0x27c8ff, xp: 18 },
       boss: { hp: 900, speed: 3.4, r: 3, dmg: 22, color: 0xff2ea6, xp: 200 },
     }[kind];
-    const hp = T.hp * diff.hp * (1 + wave * 0.12);
+    const hp = T.hp * diff.hp * map.foe.hp * (1 + wave * 0.12);
     const group = buildEnemy(kind);
     group.position.set(x, 0, z);
     scene.add(group);
     const material = group.userData.skinMat;
-    enemies.push({ ...T, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
+    enemies.push({ ...T, speed: T.speed * map.foe.speed, dmg: T.dmg * map.foe.dmg, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
   }
 
   function removeEnemy(e) {
@@ -293,6 +310,7 @@ export function createGame(mount, cfg, ui) {
     if (e.hp <= 0) return;
     e.hp -= dmg;
     e.hit = 0.1;
+    sound.hit();
     particles.burst(e.x, e.r + 0.8, e.z, skin.c1, 3, 7, 0.6);
     if (e.hp > 0) return;
     kills++;
@@ -302,14 +320,14 @@ export function createGame(mount, cfg, ui) {
     if (Math.random() < 0.12) dropPickup(e.x, e.z);
     ringEffect(e.x, e.z, e.r * 2.5, e.color);
     particles.burst(e.x, e.r + 0.8, e.z, e.color, e.kind === 'boss' ? 90 : 18, 12, e.kind === 'boss' ? 2 : 1);
-    sound.play(180, 0.14, 'sawtooth', 0.025);
+    sound.boom(e.kind === 'boss');
     removeEnemy(e);
   }
 
   function hurt(dmg) {
     if (dead || P.shield > 0 || P.dashTime > 0) return;
     P.hp -= dmg;
-    if (P.hurt <= 0) { ui.flash(time); P.hurt = 0.5; }
+    if (P.hurt <= 0) { ui.flash(time); sound.hurt(); P.hurt = 0.5; }
     if (P.hp > 0) return;
     P.hp = 0;
     dead = true;
@@ -347,26 +365,42 @@ export function createGame(mount, cfg, ui) {
 
   function gainXp(amount) {
     P.xp += amount;
+    let gained = 0;
     while (P.xp >= P.need) {
       P.xp -= P.need;
-      P.need = Math.round(P.need * 1.35);
+      P.need = Math.round(P.need * 1.45 + 40);
       P.lv++;
-      pending++;
-      levelDelay = 2.2;
-      banner('LEVEL UP', '#2dff8f');
-      ringEffect(P.x, P.z, 7, 0x2dff8f);
-      particles.burst(P.x, 2, P.z, 0x2dff8f, 40, 12, 1.2);
+      gained++;
     }
+    if (!gained) return;
+    // The timer starts once, so more kills cannot push the screen further away
+    if (!pending) levelDelay = 0.9;
+    pending += gained;
+    levelAnimation();
   }
 
+  function levelAnimation() {
+    banner('LEVEL ' + P.lv, '#2dff8f');
+    sound.level();
+    levelGlow = 1.2;
+    [4, 7, 10].forEach((radius, i) => ringEffect(P.x, P.z, radius, i === 1 ? skin.c1 : 0x2dff8f));
+    particles.burst(P.x, 2, P.z, 0x2dff8f, 50, 13, 1.3);
+    particles.burst(P.x, 4, P.z, 0xffffff, 20, 6, 1);
+  }
+
+  // One screen for all the levels gained; the pick is applied once per level
   function openUpgrades() {
-    pending--;
+    const times = pending;
+    pending = 0;
     paused = true;
     onBlur();
-    clicked = false;
     sendHud();
     const choices = [...UPGRADES].sort(() => Math.random() - 0.5).slice(0, 3);
-    ui.levelUp(choices.map((u) => ({ ...u, f: () => { u.f(); paused = false; levelDelay = 0.5; } })));
+    ui.levelUp(choices.map((u) => ({
+      ...u,
+      d: times > 1 ? u.d + ' (x' + times + ')' : u.d,
+      f: () => { for (let i = 0; i < times; i++) u.f(); paused = false; },
+    })));
   }
 
   // ---------------- HUD and minimap ----------------
@@ -464,7 +498,7 @@ export function createGame(mount, cfg, ui) {
       const diffAngle = Math.atan2(Math.sin(want - P.face), Math.cos(want - P.face));
       P.face += attacking || charging ? diffAngle : diffAngle * Math.min(1, dt * 16);
     }
-    if (attacking && !charging && P.fire <= 0) { basicAttack(); clicked = false; }
+    if (attacking && P.fire <= 0) { basicAttack(); clicked = false; }
 
     // Player shots
     for (let i = shots.length - 1; i >= 0; i--) {
@@ -603,6 +637,13 @@ export function createGame(mount, cfg, ui) {
     }
   }
 
+  // Pillar of light shown while levelling up
+  const pillar = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.8, 1.8, 18, 32, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x2dff8f, transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }),
+  );
+  scene.add(pillar);
+
   // ---------------- Loop ----------------
   const clock = new THREE.Clock();
   let raf = 0;
@@ -626,9 +667,16 @@ export function createGame(mount, cfg, ui) {
     animateHero(model, performance.now() / 1000, moving, P.swing > 0 || charging ? 0.6 : 0, P.stride);
     world.animate(performance.now() / 1000);
     particles.update(dt);
+    weather.update(dt, performance.now() / 1000, P.x, P.z);
     lamp.position.set(P.x, 10, P.z + 3);
+    levelGlow = Math.max(0, levelGlow - (paused ? 0 : dt));
+    pillar.position.set(P.x, 9, P.z);
+    pillar.material.opacity = Math.min(0.45, levelGlow * 0.6);
+    pillar.scale.x = pillar.scale.z = 1 + (1.2 - levelGlow) * 0.7;
+    pillar.visible = levelGlow > 0;
     trail.update(paused ? 0 : dt, P.x, P.z);
-    camera.position.set(P.x, 27, P.z + 20);
+    const zoom = 1 - Math.sin((Math.min(levelGlow, 1.2) / 1.2) * Math.PI) * 0.12;
+    camera.position.set(P.x, 27 * zoom, P.z + 20 * zoom);
     camera.lookAt(P.x, 0, P.z);
     composer.render();
 
@@ -647,6 +695,8 @@ export function createGame(mount, cfg, ui) {
     window.removeEventListener('pointerup', onPointerUp);
     window.removeEventListener('pointercancel', onPointerUp);
     window.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('mousedown', onMouseDown);
+    window.removeEventListener('mouseup', onMouseUp);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('blur', onBlur);
     window.removeEventListener('resize', resize);
