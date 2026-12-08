@@ -1,0 +1,254 @@
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;900&family=Rajdhani:wght@500;600;700&display=swap');
+
+/* ===================== Base ===================== */
+:root{--p:#4de2ff;--s:#e0b040;--k:#ff4fa3;--bg:#05050c;--ink:#ece8ff}
+*{box-sizing:border-box}
+html,body,#root{
+  height:100%;margin:0;overflow:hidden;
+  background:var(--bg);color:var(--ink);
+  font-family:'Rajdhani',system-ui,sans-serif;
+  user-select:none;-webkit-user-select:none;
+  -webkit-tap-highlight-color:transparent;
+}
+button{font-family:inherit}
+button:focus-visible{outline:2px solid #fff;outline-offset:3px}
+
+/* ===================== Menu ===================== */
+.menu{
+  position:fixed;inset:0;z-index:10;
+  display:flex;flex-direction:column;gap:12px;
+  padding:calc(env(safe-area-inset-top,0px) + 16px) 22px 18px;
+  overflow:auto;touch-action:pan-y;
+}
+.menu-bg{
+  position:fixed;inset:0;z-index:-2;
+  background:
+    radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--hc) 22%,transparent),transparent 55%),
+    linear-gradient(160deg,color-mix(in srgb,var(--m1) 55%,#000),color-mix(in srgb,var(--m2) 45%,#000) 75%);
+  transition:background .6s;
+}
+/* Perspective floor grid */
+.menu-bg::after{
+  content:"";position:absolute;left:-50%;right:-50%;bottom:0;height:45%;
+  background-image:
+    linear-gradient(color-mix(in srgb,var(--hc) 35%,transparent) 1px,transparent 1px),
+    linear-gradient(90deg,color-mix(in srgb,var(--hc) 35%,transparent) 1px,transparent 1px);
+  background-size:60px 60px;
+  transform:perspective(380px) rotateX(62deg);transform-origin:bottom;
+  mask-image:linear-gradient(transparent,#000);
+  animation:grid 2.4s linear infinite;
+}
+@keyframes grid{to{background-position:0 60px,0 0}}
+
+.embers{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none}
+.embers i{
+  position:absolute;bottom:-10px;border-radius:50%;
+  background:var(--hc);box-shadow:0 0 10px var(--hc);
+  opacity:0;animation:rise linear infinite;
+}
+@keyframes rise{
+  0%{transform:translateY(0);opacity:0}
+  15%{opacity:.8}
+  100%{transform:translateY(-100vh) translateX(40px);opacity:0}
+}
+
+.menu-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.menu-head h1{
+  margin:0;font:900 clamp(28px,5vw,46px) 'Orbitron',sans-serif;
+  letter-spacing:.18em;color:#fff;
+  text-shadow:0 0 12px var(--hc),0 0 40px var(--hc);
+}
+.best{font-size:14px;letter-spacing:.2em;opacity:.85}
+.best b{color:var(--s);font-family:'Orbitron';margin-left:8px;font-size:18px}
+
+.menu-grid{
+  flex:1;min-height:0;display:grid;gap:18px;
+  grid-template-columns:minmax(240px,1fr) minmax(300px,1.6fr) minmax(240px,1fr);
+}
+.panel{
+  display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0;padding:20px;
+  background:linear-gradient(180deg,rgba(14,16,32,.78),rgba(6,7,16,.78));
+  border:1px solid color-mix(in srgb,var(--hc) 35%,transparent);
+  border-radius:16px;backdrop-filter:blur(10px);
+}
+
+/* ---- Hero info ---- */
+.hero-info{animation:slideIn .45s ease both}
+@keyframes slideIn{from{opacity:0;transform:translateX(-24px)}}
+.hero-title{font-size:13px;letter-spacing:.3em;opacity:.7}
+.hero-name{
+  margin:0;font:900 clamp(30px,3.6vw,46px) 'Orbitron',sans-serif;line-height:1;
+  color:var(--hc);text-shadow:0 0 18px var(--hc);
+}
+.hero-info p{margin:0;font-size:15px;line-height:1.6;opacity:.85}
+.stat-row{display:grid;grid-template-columns:58px 1fr 30px;align-items:center;gap:8px;font-weight:700;font-size:14px}
+.stat-row em{font:700 11px 'Orbitron';font-style:normal;text-align:right;opacity:.8}
+.stat-bar{height:8px;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden}
+.stat-bar i{
+  display:block;height:100%;border-radius:4px;background:var(--hc);
+  box-shadow:0 0 10px var(--hc);transform-origin:left;
+  animation:fill .7s cubic-bezier(.2,.8,.2,1) both;
+}
+@keyframes fill{from{transform:scaleX(0)}}
+.abilities{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ability{display:flex;gap:10px;align-items:center;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.04)}
+.ability kbd{
+  flex:0 0 66px;text-align:center;padding:5px 2px;border-radius:6px;
+  border:1px solid color-mix(in srgb,var(--hc) 60%,transparent);
+  font:700 10px 'Orbitron';color:var(--hc);
+}
+.ability b{display:block;font-size:14px}
+.ability small{display:block;font-size:12px;opacity:.65;line-height:1.3}
+
+/* ---- Hero stage ---- */
+.hero-stage{position:relative;display:flex;flex-direction:column;align-items:center;min-height:420px}
+.pv{position:relative;z-index:2;flex:1;width:100%;min-height:300px;cursor:grab;touch-action:none;animation:float 4s ease-in-out infinite}
+.pv:active{cursor:grabbing}
+.pv canvas{display:block;width:100%;height:100%}
+@keyframes float{50%{transform:translateY(-10px)}}
+.ring{
+  position:absolute;top:42%;left:50%;border-radius:50%;pointer-events:none;
+  aspect-ratio:1;translate:-50% -50%;
+}
+.ring-a{width:min(90%,440px);border:2px dashed color-mix(in srgb,var(--hc) 45%,transparent);animation:spin 28s linear infinite}
+.ring-b{width:min(70%,340px);border:2px solid transparent;border-top-color:var(--hc);border-bottom-color:var(--hc);filter:drop-shadow(0 0 10px var(--hc));animation:spin 6s linear infinite reverse}
+@keyframes spin{to{rotate:360deg}}
+.beam{
+  position:absolute;top:0;bottom:110px;left:50%;width:46%;translate:-50% 0;pointer-events:none;
+  background:linear-gradient(transparent,color-mix(in srgb,var(--hc) 30%,transparent));
+  clip-path:polygon(30% 0,70% 0,100% 100%,0 100%);
+  animation:beam .8s ease both;
+}
+@keyframes beam{from{opacity:0;transform:scaleY(0);transform-origin:bottom}}
+.platform{
+  width:min(80%,360px);height:42px;margin-top:-26px;border-radius:50%;
+  border:2px solid var(--hc);
+  background:radial-gradient(ellipse,color-mix(in srgb,var(--hc) 55%,transparent),transparent 70%);
+  box-shadow:0 0 30px var(--hc);animation:pulse 2.2s ease-in-out infinite;
+}
+@keyframes pulse{50%{box-shadow:0 0 60px var(--hc)}}
+.stage-name{
+  margin-top:8px;font:900 26px 'Orbitron';letter-spacing:.35em;
+  text-shadow:0 0 16px var(--hc);animation:pop .5s ease both;
+}
+@keyframes pop{from{opacity:0;transform:scale(1.6);letter-spacing:.8em}}
+.hero-pick{position:relative;z-index:3;display:flex;justify-content:center;flex-wrap:wrap;gap:12px;padding:12px 0 4px}
+.hero-card{
+  width:92px;height:84px;padding:8px;cursor:pointer;color:#fff;
+  display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+  background:rgba(10,12,26,.8);border:2px solid rgba(255,255,255,.16);border-radius:12px;
+  transition:transform .2s,border-color .2s,box-shadow .2s;
+}
+.hero-card i{
+  width:40px;height:40px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#fff,var(--c) 35%,#050510 100%);
+}
+.hero-card span{font:700 10px 'Orbitron'}
+.hero-card:hover{transform:translateY(-4px)}
+.hero-card.on{border-color:var(--c);transform:translateY(-6px);box-shadow:0 0 24px var(--c)}
+
+/* ---- Arena and difficulty ---- */
+.lbl{font:700 11px 'Orbitron';letter-spacing:.3em;opacity:.65;margin-top:4px}
+.map{
+  display:flex;flex-direction:column;gap:4px;text-align:left;cursor:pointer;color:#fff;
+  padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.14);
+  background:linear-gradient(120deg,color-mix(in srgb,var(--a) 65%,#000),color-mix(in srgb,var(--b) 65%,#000));
+  opacity:.65;transition:opacity .2s,transform .2s,border-color .2s;
+}
+.map b{font:700 13px 'Orbitron'}
+.map small{font-size:13px;opacity:.8;line-height:1.4}
+.map:hover{opacity:1}
+.map.on{opacity:1;border-color:var(--hc);box-shadow:0 0 18px color-mix(in srgb,var(--hc) 50%,transparent);transform:translateX(-4px)}
+.dif{display:flex;gap:8px;flex-wrap:wrap}
+.dif button{
+  flex:1;padding:10px 6px;cursor:pointer;color:#fff;border-radius:8px;
+  border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.04);
+  font:700 11px 'Orbitron';
+}
+.dif button.on{background:var(--hc);color:#07070d;border-color:var(--hc)}
+.start{
+  position:relative;overflow:hidden;flex-shrink:0;margin-top:auto;padding:18px;cursor:pointer;color:#fff;
+  font:900 20px 'Orbitron';letter-spacing:.12em;border-radius:12px;
+  border:2px solid var(--hc);background:color-mix(in srgb,var(--hc) 22%,#07070d);
+  transition:transform .2s,box-shadow .2s;
+}
+.start::after{
+  content:"";position:absolute;top:0;bottom:0;width:40%;left:-60%;
+  background:linear-gradient(100deg,transparent,rgba(255,255,255,.35),transparent);
+  animation:shine 2.6s infinite;
+}
+@keyframes shine{60%,100%{left:130%}}
+.start:hover{transform:translateY(-2px);box-shadow:0 0 34px var(--hc)}
+
+@media (max-width:900px){
+  .menu-grid{flex:none;grid-template-columns:1fr}
+  .hero-stage{order:-1}
+  .panel{overflow:visible}
+}
+@media (prefers-reduced-motion:reduce){
+  .menu *,.menu-bg::after{animation:none!important}
+  .embers{display:none}
+}
+
+/* ===================== Game ===================== */
+.mount,.mount canvas{position:fixed;inset:0;display:block;touch-action:none}
+.hud{position:fixed;inset:0;pointer-events:none;z-index:5;padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 14px}
+.row{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.bar{height:12px;background:rgba(255,255,255,.12);overflow:hidden;clip-path:polygon(0 0,100% 0,97% 100%,0 100%)}
+.bar i{display:block;height:100%}
+.hp i{background:linear-gradient(90deg,#0a5a7a,var(--hc,var(--p)))}
+.xp{height:5px;margin-top:3px}
+.xp i{background:linear-gradient(90deg,#7a5a20,var(--s))}
+.box{width:min(250px,46vw);font:11px 'Orbitron',sans-serif;letter-spacing:1px}
+.box .bar{margin-top:4px}
+.tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.tag{font:700 9px 'Orbitron';padding:3px 6px;border-radius:3px;background:rgba(0,0,0,.5);border:1px solid}
+.tag.g{color:#5affc8}.tag.r{color:#ff6a4a}.tag.b{color:#6ad0ff}.tag.y{color:var(--s)}.tag.p{color:#b080ff}
+.right{display:flex;flex-direction:column;align-items:flex-end;gap:6px;font:700 13px 'Orbitron',sans-serif}
+.right b{color:var(--s)}
+.mini{width:150px;height:150px;border-radius:50%;border:2px solid rgba(255,255,255,.3);background:rgba(5,5,12,.6);transition:width .25s,height .25s}
+.mini.big{width:min(340px,60vw);height:min(340px,60vw)}
+.hint{font:10px 'Orbitron';opacity:.5}
+.boss{width:min(520px,70vw);margin:8px auto 0;text-align:center;font:12px 'Orbitron';color:var(--k);letter-spacing:3px}
+.boss .bar{height:13px;margin-top:5px;border:1px solid var(--k)}
+.boss i{background:linear-gradient(90deg,#7a00cc,var(--k))}
+
+.skills{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);transform:translateX(-50%);display:flex;gap:10px;z-index:6;pointer-events:none}
+.sk{width:62px;height:62px;position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;border:2px solid var(--hc,var(--p));background:rgba(10,14,24,.78);color:var(--hc,var(--p));font-family:'Orbitron'}
+.sk i{position:absolute;left:0;right:0;top:0;background:rgba(0,0,0,.7)}
+.sk span{position:relative;font-size:15px;font-weight:900}
+.sk em{position:relative;font-style:normal;font-size:7px;opacity:.8;text-align:center}
+.sk.u{border-color:var(--s);color:var(--s)}
+.sk.rdy{box-shadow:0 0 14px currentColor}
+.chg{position:fixed;left:50%;bottom:100px;transform:translateX(-50%);width:170px;height:6px;background:rgba(255,255,255,.12);z-index:6}
+.chg i{display:block;height:100%;background:#fff;box-shadow:0 0 10px #fff}
+.ban{position:fixed;top:22%;left:0;right:0;text-align:center;font:900 clamp(24px,7vw,56px) 'Orbitron';text-shadow:0 0 24px currentColor;z-index:6;pointer-events:none;animation:bn 2.4s forwards}
+@keyframes bn{0%{opacity:0;transform:scale(.9)}15%{opacity:1;transform:scale(1)}80%{opacity:1}100%{opacity:0}}
+.flash{position:fixed;inset:0;z-index:4;pointer-events:none;background:radial-gradient(transparent 40%,rgba(255,30,100,.5));opacity:0}
+
+/* ---- Touch controls ---- */
+.jb,.jk{position:fixed;border-radius:50%;pointer-events:none;display:none;z-index:7}
+.jb{width:120px;height:120px;border:2px solid rgba(255,255,255,.3);margin:-60px 0 0 -60px}
+.jk{width:48px;height:48px;background:rgba(77,226,255,.5);margin:-24px 0 0 -24px}
+.jb.a{border-color:rgba(255,79,163,.5)}
+.jk.a{background:rgba(255,79,163,.5)}
+.tb{position:fixed;right:14px;bottom:calc(env(safe-area-inset-bottom,0px) + 150px);z-index:8;display:grid;grid-template-columns:repeat(2,60px);gap:10px;touch-action:none}
+.ab{width:60px;height:60px;border-radius:50%;border:2px solid var(--p);background:rgba(10,14,24,.7);color:var(--p);font:700 10px 'Orbitron',sans-serif}
+.ab.gold{border-color:var(--s);color:var(--s)}
+.ab.wide{grid-column:span 2;width:100%;border-radius:30px}
+
+/* ===================== Overlays ===================== */
+.ov{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;text-align:center;background:rgba(5,5,12,.88);backdrop-filter:blur(6px);overflow:auto}
+.ov h2{margin:0;font:900 clamp(22px,5vw,38px) 'Orbitron';color:var(--p);text-shadow:0 0 20px var(--p)}
+.ov p{margin:0;max-width:520px;font-size:16px;line-height:1.6;opacity:.82}
+.btn,.card{font:700 13px 'Orbitron',sans-serif;color:var(--ink);background:rgba(15,16,28,.85);border:2px solid var(--p);padding:10px 22px;cursor:pointer;transition:background .2s,color .2s,transform .15s}
+.btn:hover,.card:hover{transform:translateY(-2px);background:var(--p);color:#07070d}
+.go{border-color:var(--s);color:var(--s);padding:14px 44px;font-size:16px}
+.go:hover{background:var(--s)}
+.cards,.opts{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.card{display:flex;flex-direction:column;gap:6px;width:180px;padding:14px 10px;border-color:var(--s)}
+.card b{color:var(--s);font-size:14px}
+.card span{font:600 14px 'Rajdhani';opacity:.85}
+.card:hover b,.card:hover span{color:#07070d}
+.stat{font:15px/1.9 'Orbitron'}
+.stat b{color:var(--s)}
