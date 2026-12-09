@@ -276,3 +276,47 @@ export function disposeScene(scene) {
     if (o.material) [].concat(o.material).forEach((m) => { m.map?.dispose(); m.dispose(); });
   });
 }
+
+// Floating name tag shown above a champion
+export function makeLabel(text, color = '#ffffff') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const g = canvas.getContext('2d');
+  g.font = '700 58px Orbitron, Rajdhani, sans-serif';
+  const width = Math.min(480, g.measureText(text).width + 56);
+  const x = (512 - width) / 2;
+  g.fillStyle = 'rgba(5,7,16,.72)';
+  g.beginPath();
+  g.roundRect(x, 24, width, 80, 24);
+  g.fill();
+  g.strokeStyle = color;
+  g.lineWidth = 5;
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(text, 256, 66, 440);
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(4.4, 1.1, 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
+// Quarter-transparent body: used while a player is hidden in a menu or on the map
+export function setGhost(root, on) {
+  const seen = new Set();
+  root.traverse((o) => {
+    if (o.isSprite) { o.material.opacity = on ? 0.45 : 1; return; }
+    if (!o.material) return;
+    for (const material of [].concat(o.material)) {
+      if (seen.has(material)) continue;
+      seen.add(material);
+      material.transparent = on;
+      material.opacity = on ? 0.25 : 1;
+      material.depthWrite = !on;
+      material.needsUpdate = true;
+    }
+  });
+}

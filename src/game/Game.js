@@ -2,12 +2,12 @@
 //  Game.js - main loop: input, combat, enemies, waves, pickups, HUD
 // =====================================================================
 import * as THREE from 'three';
-import { HEROES, MAPS, DIFFS, ARENA, HOME, PLAYER_RADIUS } from './config.js';
+import { HEROES, MAPS, DIFFS, ARENA, HOMES, PLAYER_RADIUS } from './config.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { buildHero, buildEnemy, animateHero, disposeScene, mat } from './models.js';
+import { buildHero, buildEnemy, animateHero, disposeScene, mat, makeLabel, setGhost } from './models.js';
 import { createParticles, createSound, createLightTrail } from './fx.js';
 import { buildWorld } from './world.js';
 import { createAbilities } from './abilities.js';
@@ -39,6 +39,7 @@ export function createGame(mount, cfg, ui) {
   const isGuest = net?.role === 'guest';
   const peerInfo = cfg.peer || null;
   const peerHero = net && peerInfo ? HEROES[peerInfo.hero] : null;
+  const myHome = HOMES[0];
   const peerSkin = peerHero ? (peerHero.skins[peerInfo.skin] || peerHero.skins[0]) : null;
 
   // ---------------- Scene, camera, lights ----------------
@@ -68,16 +69,26 @@ export function createGame(mount, cfg, ui) {
   const lamp = new THREE.PointLight(new THREE.Color(skin.c1).lerp(new THREE.Color(0xffffff), 0.15), 140, 24, 1.8);
   scene.add(lamp);
 
-  const world = buildWorld(scene, map);
+  const world = buildWorld(scene, map, 1);
+  // Places monsters cannot enter: the houses and the green upgrade shrines
+  const safeZones = [...world.homes, ...world.shrines];
+  const zoneAt = (o) => safeZones.find((z) => dist(o, z) < z.r);
+  const shrineAt = (o) => world.shrines.find((z) => dist(o, z) < z.r);
   const weather = createWeather(scene, map);
   sound.music(map.music);
 
   // ---------------- State ----------------
   const model = buildHero(hero, cfg.skin);
   scene.add(model);
+  if (cfg.name) {
+    const tag = makeLabel(cfg.name, '#' + skin.c1.toString(16).padStart(6, '0'));
+    tag.position.y = 4.4;
+    model.add(tag);
+  }
   const P = {
-    self: true, x: HOME.x + (isHost ? -3 : isGuest ? 3 : 0), z: HOME.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
-    dmg: 1, rate: 1, face: Math.PI, vis: Math.PI, rel: 0, xp: 0, need: 140, lv: 1,
+    self: true, x: myHome.x + (isHost ? -3 : isGuest ? 3 : 0), z: myHome.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
+    dmg: 1, rate: 1, face: Math.PI, vis: Math.PI, rel: 0, lv: 1,
+    coins: 0, mk: 0, armor: 0, regen: 0, vamp: 0, cdr: 0, fortune: 1, reach: 1, dcd: 1.4,
     dash: 0, dashTime: 0, dx: 0, dz: -1, nova: 0, q: 0, ult: 0,
     shield: 0, boostSpeed: 0, boostPower: 0, fire: 0, hurt: 0,
     vx: 0, vz: 0, stride: 0, swing: 0, combo: 0,
@@ -88,13 +99,15 @@ export function createGame(mount, cfg, ui) {
   const pickups = [];
   const effects = [];
   let wave = 0, score = 0, kills = 0, nextWave = 3, paused = false, dead = false;
-  let pending = 0, levelDelay = 0, spawnTimer = 0, levelGlow = 0;
-  let inputLock = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
+  let spawnTimer = 0, levelGlow = 0;
+  let inputLock = false, mapOpen = false, respawn = 0, spectateIdx = 0, ghostShown = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
   let charging = false, charge = 0, time = 0, hudTimer = 0, bannerKey = 0, hazard = '';
 
   const banner = (t, c) => ui.banner({ t, c, k: ++bannerKey });
   const bannerAll = (t, c) => { banner(t, c); net?.send({ t: 'b', x: t, c }); };
   const locked = () => paused || inputLock || dead;
+  // Hidden = invisible to monsters and shown quarter-transparent to everyone (menu or map open)
+  const ghost = () => manualPause || mapOpen;
 
   // Shared geometry and materials for frequently spawned objects
   const sphere = new THREE.SphereGeometry(1, 10, 8);
@@ -188,22 +201,31 @@ export function createGame(mount, cfg, ui) {
     if (e.button === 0) mouseDown = false;
     if (e.button === 1) releaseHeavy();
   };
-  // ESC pauses and resumes (not while the upgrade screen is open).
-  // In co-op the world cannot stop, so the player is locked and shielded instead.
+  // ESC opens the pause menu, or the upgrade shop when standing in a green shrine.
+  // In co-op the world cannot stop, so the player is locked and hidden instead.
   let manualPause = false;
   function togglePause() {
+    if (mapOpen) { toggleMap(); return; }
     if (dead && !net) return;
     if (manualPause) {
       manualPause = false;
       paused = false;
       inputLock = false;
-      ui.pause?.(false);
+      ui.pause?.(false, null);
     } else if (!paused && !inputLock) {
       manualPause = true;
-      if (net) { inputLock = true; P.shield = Math.max(P.shield, 4); } else paused = true;
+      if (net) inputLock = true; else paused = true;
       onBlur();
-      ui.pause?.(true);
+      ui.pause?.(true, menuInfo());
     }
+  }
+
+  // M opens the full map. The player is hidden and locked while it is open.
+  function toggleMap() {
+    if (dead || manualPause) return;
+    mapOpen = !mapOpen;
+    inputLock = mapOpen;
+    onBlur();
   }
 
   const onKeyDown = (e) => {
@@ -214,6 +236,7 @@ export function createGame(mount, cfg, ui) {
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) dash();
     if (e.repeat) return;
     if (e.code === 'Escape') togglePause();
+    if (e.code === 'KeyM') toggleMap();
     if (e.code === 'KeyQ') skill();
     if (e.code === 'KeyE') nova();
     if (e.code === 'KeyR') ultimate();
@@ -255,8 +278,9 @@ export function createGame(mount, cfg, ui) {
   }
 
   function shoot(angle, dmg, speed, life, size, pierce) {
-    spawnShot(P.x, P.z, angle, dmg * power(), speed, life, size, pierce, false);
-    net?.send({ t: 's', x: +P.x.toFixed(2), z: +P.z.toFixed(2), a: +angle.toFixed(3), sp: speed, li: life, sz: size });
+    const range = life * P.reach;
+    spawnShot(P.x, P.z, angle, dmg * power(), speed, range, size, pierce, false);
+    net?.send({ t: 's', x: +P.x.toFixed(2), z: +P.z.toFixed(2), a: +angle.toFixed(3), sp: speed, li: range, sz: size });
   }
 
   function basicAttack() {
@@ -292,7 +316,7 @@ export function createGame(mount, cfg, ui) {
 
   function dash() {
     if (locked() || P.dash > 0) return;
-    P.dash = 1.4;
+    P.dash = P.dcd * (1 - P.cdr);
     P.dashTime = 0.18;
   }
   // Q, E and R are different for every champion (see abilities.js)
@@ -307,7 +331,7 @@ export function createGame(mount, cfg, ui) {
 
   function nova() {
     if (locked() || P.nova > 0) return;
-    P.nova = hero.e.cd;
+    P.nova = hero.e.cd * (1 - P.cdr);
     abilities.e();
   }
   function ultimate() {
@@ -318,7 +342,7 @@ export function createGame(mount, cfg, ui) {
   }
   function skill() {
     if (locked() || P.q > 0) return;
-    P.q = hero.q.cd;
+    P.q = hero.q.cd * (1 - P.cdr);
     abilities.q();
   }
 
@@ -336,7 +360,7 @@ export function createGame(mount, cfg, ui) {
       x = clamp(center.x + Math.cos(a) * d, -ARENA + 3, ARENA - 3);
       z = clamp(center.z + Math.sin(a) * d, -ARENA + 3, ARENA - 3);
     tries++;
-    } while (tries < 30 && (Math.hypot(x - HOME.x, z - HOME.z) < HOME.r + 6 || world.blocked(x, z, 3)));
+    } while (tries < 30 && (safeZones.some((zn) => Math.hypot(x - zn.x, z - zn.z) < zn.r + 6) || world.blocked(x, z, 3)));
 
     const T = ENEMY_TYPES[kind];
     const minutes = time / 60;
@@ -359,8 +383,10 @@ export function createGame(mount, cfg, ui) {
     enemies.splice(enemies.indexOf(e), 1);
   }
 
-  function damageEnemy(e, dmg) {
+  function damageEnemy(e, dmg, fromRemote = false) {
     if (e.hp <= 0) return;
+    // Vampire upgrade: heal a share of the damage this player deals
+    if (!fromRemote && !dead && P.vamp > 0) P.hp = Math.min(P.max, P.hp + Math.min(dmg, 40) * P.vamp);
     if (isGuest) {
       // The host owns the monsters: just report the hit
       e.hit = 0.1;
@@ -375,10 +401,19 @@ export function createGame(mount, cfg, ui) {
     particles.burst(e.x, e.r + 0.8, e.z, skin.c1, 3, 7, 0.6);
     if (e.hp > 0) return;
     kills++;
-    net?.send({ t: 'k', x: +e.x.toFixed(1), z: +e.z.toFixed(1), k: e.kind, xp: e.xp, c: e.color });
+    // Coins: the killer gets them all, the partner gets a smaller share
+    const coin = Math.round(e.xp * 0.9);
+    net?.send({ t: 'k', x: +e.x.toFixed(1), z: +e.z.toFixed(1), k: e.kind, coin, by: fromRemote ? 1 : 0, c: e.color });
     score += Math.round(e.xp * diff.score);
-    P.ult = Math.min(1, P.ult + (e.kind === 'boss' ? 1 : 0.04));
-    gainXp(e.xp);
+    const bump = e.kind === 'boss' ? 1 : 0.04;
+    if (fromRemote) {
+      gainCoins(Math.round(coin * 0.3));
+      P.ult = Math.min(1, P.ult + bump / 2);
+    } else {
+      gainCoins(coin);
+      P.mk++;
+      P.ult = Math.min(1, P.ult + bump);
+    }
     if (Math.random() < 0.12) dropPickup(e.x, e.z);
     ringEffect(e.x, e.z, e.r * 2.5, e.color);
     particles.burst(e.x, e.r + 0.8, e.z, e.color, e.kind === 'boss' ? 90 : 18, 12, e.kind === 'boss' ? 2 : 1);
@@ -387,8 +422,8 @@ export function createGame(mount, cfg, ui) {
   }
 
   function hurt(dmg) {
-    if (dead || finished || P.shield > 0 || P.dashTime > 0) return;
-    P.hp -= dmg;
+    if (dead || finished || ghost() || P.shield > 0 || P.dashTime > 0) return;
+    P.hp -= dmg * (1 - P.armor);
     if (P.hurt <= 0) { ui.flash(time); sound.hurt(); P.hurt = 0.5; }
     if (P.hp > 0) return;
     P.hp = 0;
@@ -400,15 +435,31 @@ export function createGame(mount, cfg, ui) {
     fall();
   }
 
-  // Co-op: a fallen player becomes a spectator until the partner falls too
+  // Co-op: a fallen player watches the others and comes back after 10 seconds
   function fall() {
     dead = true;
+    respawn = 10;
+    spectateIdx = 0;
     model.visible = false;
     banner('YOU FELL', '#ff4fa3');
     particles.burst(P.x, 2, P.z, skin.c1, 60, 12, 1.4);
     ringEffect(P.x, P.z, 8, skin.c1);
     sound.boom(true);
     checkMatchEnd();
+  }
+
+  function revive() {
+    dead = false;
+    P.hp = P.max;
+    P.x = myHome.x;
+    P.z = myHome.z;
+    P.vx = P.vz = 0;
+    P.shield = 2;
+    model.visible = true;
+    banner('BACK IN THE FIGHT', '#2dff8f');
+    particles.burst(P.x, 2, P.z, 0x2dff8f, 50, 12, 1.3);
+    ringEffect(P.x, P.z, 9, 0x2dff8f);
+    sound.level();
   }
 
   function checkMatchEnd() {
@@ -449,69 +500,120 @@ export function createGame(mount, cfg, ui) {
     pickups.push({ mesh, id: ++pickId, type, x, z, life: 15 });
   }
 
-  const UPGRADES = [
-    { n: 'POWER', d: '+20% damage', f: () => { P.dmg *= 1.2; } },
-    { n: 'RAPID', d: '+15% attack speed', f: () => { P.rate *= 1.15; } },
-    { n: 'VITALITY', d: '+30 max health', f: () => { P.max += 30; P.hp += 30; } },
-    { n: 'SWIFT', d: '+10% move speed', f: () => { P.speed *= 1.1; } },
-    { n: 'RESTORE', d: 'Heal to full', f: () => { P.hp = P.max; } },
-    { n: 'CHARGE', d: 'Fill your ultimate', f: () => { P.ult = 1; } },
+  // ---------------- Coins and the upgrade shop ----------------
+  // Every upgrade has levels. The price grows with each level bought and with time.
+  const SHOP = [
+    { id: 'power', n: 'POWER', d: 'Damage', base: 60, max: 12, show: (l) => Math.round((1 + 0.15 * l) * 100) + '%' },
+    { id: 'rapid', n: 'RAPID', d: 'Attack speed', base: 70, max: 10, show: (l) => Math.round((1 + 0.12 * l) * 100) + '%' },
+    { id: 'vitality', n: 'VITALITY', d: 'Max health', base: 50, max: 12, show: (l) => String(hero.hp + 25 * l) },
+    { id: 'swift', n: 'SWIFT', d: 'Move speed', base: 55, max: 8, show: (l) => Math.round((1 + 0.06 * l) * 100) + '%' },
+    { id: 'armor', n: 'ARMOR', d: 'Damage reduction', base: 80, max: 10, show: (l) => l * 5 + '%' },
+    { id: 'regen', n: 'REGEN', d: 'Health per second', base: 65, max: 8, show: (l) => (1.2 * l).toFixed(1) },
+    { id: 'vampire', n: 'VAMPIRE', d: 'Heal from damage dealt', base: 90, max: 8, show: (l) => l * 2 + '%' },
+    { id: 'haste', n: 'HASTE', d: 'Cooldown reduction', base: 85, max: 7, show: (l) => l * 6 + '%' },
+    { id: 'fortune', n: 'FORTUNE', d: 'More coins from kills', base: 75, max: 10, show: (l) => '+' + l * 10 + '%' },
+    { id: 'reach', n: 'REACH', d: 'Shot range', base: 45, max: 8, show: (l) => '+' + l * 8 + '%' },
   ];
+  const up = Object.fromEntries(SHOP.map((s) => [s.id, 0]));
+  let bought = 0;
 
-  function gainXp(amount) {
-    P.xp += amount;
-    let gained = 0;
-    while (P.xp >= P.need) {
-      P.xp -= P.need;
-      P.need = Math.round(P.need * 1.45 + 40);
-      P.lv++;
-      gained++;
-    }
-    if (!gained) return;
-    // The timer starts once, so more kills cannot push the screen further away
-    if (!pending) levelDelay = 0.9;
-    pending += gained;
-    levelAnimation();
+  const priceOf = (item) => Math.round(item.base * Math.pow(1.4, up[item.id]) * (1 + (time / 60) * 0.05));
+
+  // Rebuild every stat from the levels bought
+  function recompute() {
+    P.dmg = 1 + 0.15 * up.power;
+    P.rate = 1 + 0.12 * up.rapid;
+    P.speed = hero.speed * (1 + 0.06 * up.swift);
+    const newMax = hero.hp + 25 * up.vitality;
+    P.hp += newMax - P.max;
+    P.max = newMax;
+    P.armor = 0.05 * up.armor;
+    P.regen = 1.2 * up.regen;
+    P.vamp = 0.02 * up.vampire;
+    P.cdr = 0.06 * up.haste;
+    P.fortune = 1 + 0.1 * up.fortune;
+    P.reach = 1 + 0.08 * up.reach;
+    P.lv = 1 + bought;
   }
 
-  function levelAnimation() {
-    banner('LEVEL ' + P.lv, '#2dff8f');
+  function gainCoins(amount) {
+    P.coins += Math.round(amount * P.fortune);
+  }
+
+  function shopList() {
+    return SHOP.map((s) => {
+      const level = up[s.id];
+      const maxed = level >= s.max;
+      const cost = priceOf(s);
+      return {
+        id: s.id, n: s.n, d: s.d, level, max: s.max, maxed,
+        now: s.show(level), next: maxed ? '' : s.show(level + 1), cost, can: !maxed && P.coins >= cost,
+      };
+    });
+  }
+
+  function statsList() {
+    return [
+      ['DAMAGE', Math.round(power() * 100) + '%' + (P.boostPower > 0 ? ' (boosted)' : '')],
+      ['ATTACK SPEED', Math.round(P.rate * 100) + '%'],
+      ['MOVE SPEED', Math.round((P.speed / hero.speed) * (P.boostSpeed > 0 ? 1.35 : 1) * 100) + '%' + (P.boostSpeed > 0 ? ' (boosted)' : '')],
+      ['MAX HEALTH', String(P.max)],
+      ['ARMOR', Math.round(P.armor * 100) + '%'],
+      ['REGEN', P.regen.toFixed(1) + ' / s'],
+      ['VAMPIRE', Math.round(P.vamp * 100) + '%'],
+      ['COOLDOWN', '-' + Math.round(P.cdr * 100) + '%'],
+      ['COIN BONUS', '+' + Math.round((P.fortune - 1) * 100) + '%'],
+      ['SHOT RANGE', '+' + Math.round((P.reach - 1) * 100) + '%'],
+      ['MONSTER KILLS', String(P.mk)],
+    ];
+  }
+
+  // What the pause menu shows: stats always, the shop only inside a green shrine
+  function menuInfo() {
+    return { coins: P.coins, stats: statsList(), shop: shrineAt(P) ? shopList() : null };
+  }
+
+  function buy(id) {
+    const item = SHOP.find((s) => s.id === id);
+    if (!item || !manualPause || !shrineAt(P)) return;
+    const cost = priceOf(item);
+    if (up[id] >= item.max || P.coins < cost) return;
+    P.coins -= cost;
+    up[id]++;
+    bought++;
+    recompute();
     sound.level();
     levelGlow = 1.2;
-    [4, 7, 10].forEach((radius, i) => ringEffect(P.x, P.z, radius, i === 1 ? skin.c1 : 0x2dff8f));
-    particles.burst(P.x, 2, P.z, 0x2dff8f, 50, 13, 1.3);
-    particles.burst(P.x, 4, P.z, 0xffffff, 20, 6, 1);
-  }
-
-  // One screen for all the levels gained; the pick is applied once per level
-  function openUpgrades() {
-    const times = pending;
-    pending = 0;
-    if (net) { inputLock = true; P.shield = Math.max(P.shield, 6); } else paused = true;
-    onBlur();
-    sendHud();
-    const choices = [...UPGRADES].sort(() => Math.random() - 0.5).slice(0, 3);
-    ui.levelUp(choices.map((u) => ({
-      ...u,
-      d: times > 1 ? u.d + ' (x' + times + ')' : u.d,
-      f: () => { for (let i = 0; i < times; i++) u.f(); paused = false; inputLock = false; },
-    })));
+    ringEffect(P.x, P.z, 7, 0x2dff8f);
+    particles.burst(P.x, 2, P.z, 0x2dff8f, 30, 10, 1.1);
+    ui.pause?.(true, menuInfo());
   }
 
   // ---------------- HUD and minimap ----------------
   function sendHud() {
     const boss = enemies.find((e) => e.kind === 'boss');
+    const zone = zoneAt(P);
     ui.hud({
-      hp: P.hp, max: P.max, xp: Math.min(1, P.xp / P.need), lv: P.lv, wave, sc: score,
-      d: 1 - P.dash / 1.4, n: 1 - P.nova / hero.e.cd, q: 1 - P.q / hero.q.cd, u: P.ult, ch: charge,
+      hp: P.hp, max: P.max, coins: P.coins, lv: P.lv, wave, sc: score, mk: P.mk,
+      d: 1 - P.dash / (P.dcd * (1 - P.cdr)), n: 1 - P.nova / (hero.e.cd * (1 - P.cdr)), q: 1 - P.q / (hero.q.cd * (1 - P.cdr)), u: P.ult, ch: charge,
       sh: P.shield, bs: P.boostSpeed, bp: P.boostPower, boss: boss ? boss.hp / boss.max : -1,
-      home: dist(P, HOME) < HOME.r, hz: hazard, aa: autoAttack, ak: !!keys.Space, tm: time,
+      home: zone ? (world.shrines.includes(zone) ? 'shrine' : 'home') : '', hz: hazard,
+      aa: autoAttack, ak: !!keys.Space, tm: time, mp: mapOpen, ghost: ghost(),
       pr: remote ? remote.hp / remote.max : -1, pl: remote ? remote.lv : 1, pd: remote ? remote.dead : false,
+      rs: dead && net ? Math.max(0, Math.ceil(respawn)) : 0,
+      po: remote ? [{ n: remote.name, h: remote.heroId, dead: remote.dead }] : [], ps: spectateIdx,
     });
   }
 
-  // The camera follows the partner while this player is down
-  const focus = () => (dead && remote && !remote.dead ? remote : P);
+  // While down, the camera follows the player being spectated
+  const others = () => (remote ? [remote] : []);
+  const focus = () => {
+    if (dead) {
+      const target = others()[spectateIdx];
+      if (target && !target.dead) return target;
+    }
+    return P;
+  };
 
   function drawMinimap() {
     const c = ui.mini.current;
@@ -529,28 +631,71 @@ export function createGame(mount, cfg, ui) {
     g.clearRect(0, 0, c.width, c.height);
     world.hazards.forEach((h) => dot(h, h.r * k, 'rgba(255,46,166,.3)'));
     world.obstacles.forEach((o) => dot(o, o.r * k, '#5a6aa0'));
-    dot(HOME, HOME.r * k, '#2dff8f');
-    // Arrow pointing home when it is far away
-    const hd = dist(f, HOME);
-    if (hd > range) dot({ x: f.x + ((HOME.x - f.x) / hd) * 72, z: f.z + ((HOME.z - f.z) / hd) * 72 }, 7, '#2dff8f');
+    world.shrines.forEach((s) => dot(s, s.r * k, 'rgba(45,255,143,.45)'));
+    world.homes.forEach((h) => dot(h, h.r * k, '#27c8ff'));
+    // Arrow pointing to the nearest shrine when none is in view
+    let near = null;
+    for (const s of world.shrines) if (!near || dist(f, s) < dist(f, near)) near = s;
+    if (near && dist(f, near) > range) {
+      const d = dist(f, near);
+      dot({ x: f.x + ((near.x - f.x) / d) * 72, z: f.z + ((near.z - f.z) / d) * 72 }, 6, '#2dff8f');
+    }
     enemies.forEach((e) => dot(e, e.kind === 'boss' ? 7 : 3, '#ff5a6a'));
     if (remote && !remote.dead) dot(remote, 5, '#' + remote.color.toString(16).padStart(6, '0'));
     if (!dead) dot(P, 5, '#ffffff');
+  }
+
+  // The whole arena on one big canvas (opened with M or the map button)
+  function drawFullMap() {
+    const c = ui.full?.current;
+    if (!c) return;
+    const g = c.getContext('2d');
+    const k = c.width / (ARENA * 2);
+    const px = (v) => (v + ARENA) * k;
+    g.fillStyle = 'rgba(5,8,18,.94)';
+    g.fillRect(0, 0, c.width, c.height);
+    g.strokeStyle = 'rgba(255,255,255,.25)';
+    g.lineWidth = 2;
+    g.strokeRect(1, 1, c.width - 2, c.height - 2);
+    const disc = (o, r, fill, stroke) => {
+      g.beginPath();
+      g.arc(px(o.x), px(o.z), Math.max(r, 1.5), 0, Math.PI * 2);
+      if (fill) { g.fillStyle = fill; g.fill(); }
+      if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); }
+    };
+    world.hazards.forEach((h) => disc(h, h.r * k, 'rgba(255,46,166,.28)'));
+    world.obstacles.forEach((o) => disc(o, o.r * k, '#4a587f'));
+    world.shrines.forEach((s) => disc(s, s.r * k + 3, 'rgba(45,255,143,.3)', '#2dff8f'));
+    world.homes.forEach((h) => disc(h, h.r * k + 3, 'rgba(39,200,255,.3)', '#27c8ff'));
+    enemies.forEach((e) => disc(e, e.kind === 'boss' ? 6 : 2, '#ff5a6a'));
+    if (remote && !remote.dead) {
+      disc(remote, 6, '#' + remote.color.toString(16).padStart(6, '0'), '#fff');
+      g.fillStyle = '#fff';
+      g.font = '12px Orbitron, sans-serif';
+      g.fillText(remote.name || 'PARTNER', px(remote.x) + 9, px(remote.z) - 9);
+    }
+    if (!dead) {
+      disc(P, 7, '#ffffff', '#27c8ff');
+      g.fillStyle = '#fff';
+      g.font = '12px Orbitron, sans-serif';
+      g.fillText(cfg.name || 'YOU', px(P.x) + 10, px(P.z) - 10);
+    }
   }
 
   // ---------------- Co-op state ----------------
   let remote = null;
   if (net && peerHero) {
     const body = buildHero(peerHero, peerInfo.skin);
-    // A floating diamond marks the partner so they are easy to find
-    const mark = new THREE.Mesh(new THREE.OctahedronGeometry(0.4), mat(0xffffff, 1.2));
-    mark.position.y = 4.6;
+    // The partner's name floats above their head
+    const mark = makeLabel(peerInfo.name || 'PARTNER', '#' + peerSkin.c1.toString(16).padStart(6, '0'));
+    mark.position.y = 4.4;
     body.add(mark);
     scene.add(body);
-    const startX = HOME.x + (isHost ? 3 : -3);
+    const startX = myHome.x + (isHost ? 3 : -3);
     remote = {
-      self: false, model: body, mark, color: peerSkin.c1,
-      x: startX, z: HOME.z, tx: startX, tz: HOME.z,
+      self: false, model: body, mark, color: peerSkin.c1, name: peerInfo.name || 'PARTNER', heroId: peerHero.id,
+      ghost: false, ghostShown: false,
+      x: startX, z: myHome.z, tx: startX, tz: myHome.z,
       vis: Math.PI, tvis: Math.PI, rel: 0, trel: 0,
       stride: 0, swing: 0, speedNow: 0,
       hp: peerHero.hp, max: peerHero.hp, lv: 1, dead: false,
@@ -562,13 +707,13 @@ export function createGame(mount, cfg, ui) {
   const pickMeshes = new Map();  // guest: pickups by id
 
   // ---------------- Update ----------------
-  const isHome = (o) => dist(o, HOME) < HOME.r;
+  const isHome = (o) => dist(o, myHome) < myHome.r;   // healing sanctuary
 
   // Everyone the monsters can chase: this player and the partner, while alive
   function targets() {
     const list = [];
-    if (!dead) list.push(P);
-    if (remote && !remote.dead) list.push(remote);
+    if (!dead && !ghost()) list.push(P);
+    if (remote && !remote.dead && !remote.ghost) list.push(remote);
     return list;
   }
 
@@ -670,6 +815,10 @@ export function createGame(mount, cfg, ui) {
   // The host runs the monsters, their shots, pickups and waves
   function updateHost(dt) {
     const list = targets();
+    // Everyone alive, hidden or not (used for spawning and cleanup)
+    const present = [];
+    if (!dead) present.push(P);
+    if (remote && !remote.dead) present.push(remote);
 
     for (const e of enemies) {
       if (!list.length) break;
@@ -681,10 +830,11 @@ export function createGame(mount, cfg, ui) {
         if (other < d) { d = other; tgt = list[i]; }
       }
       d = d || 0.001;
-      const tHome = isHome(tgt);
+      const zone = zoneAt(tgt);
+      const tHome = !!zone;
       const dx = (tgt.x - e.x) / d, dz = (tgt.z - e.z) / d;
       const stop = e.kind === 'gunner' ? 14 : e.r + 0.7;
-      if (d > stop && !(tHome && d < HOME.r + 4)) {
+      if (d > stop && !(zone && d < zone.r + 4)) {
         const pace = e.slow > 0 ? 0.4 : 1;
         // If a rock is straight ahead, steer around it
         let heading = Math.atan2(dx, dz);
@@ -703,11 +853,13 @@ export function createGame(mount, cfg, ui) {
         }
       }
       world.collide(e, e.r);
-      // Enemies cannot enter the house
-      const hd = dist(e, HOME), safe = HOME.r + e.r;
-      if (hd < safe && hd > 0.001) {
-        e.x = HOME.x + ((e.x - HOME.x) / hd) * safe;
-        e.z = HOME.z + ((e.z - HOME.z) / hd) * safe;
+      // Monsters cannot enter the houses or the shrines
+      for (const zn of safeZones) {
+        const hd = dist(e, zn), safe = zn.r + e.r;
+        if (hd < safe && hd > 0.001) {
+          e.x = zn.x + ((e.x - zn.x) / hd) * safe;
+          e.z = zn.z + ((e.z - zn.z) / hd) * safe;
+        }
       }
       e.group.position.set(e.x, 0, e.z);
       e.group.userData.animate(time + e.max);
@@ -741,7 +893,7 @@ export function createGame(mount, cfg, ui) {
       for (const t of list) {
         if (dist(s, t) < 1) { damagePlayer(t, s.dmg * diff.dmg); hit = true; break; }
       }
-      if (hit || s.life <= 0 || dist(s, HOME) < HOME.r) { scene.remove(s.mesh); enemyShots.splice(i, 1); }
+      if (hit || s.life <= 0 || zoneAt(s)) { scene.remove(s.mesh); enemyShots.splice(i, 1); }
     }
 
     // Pickups: whoever touches one first gets it
@@ -768,7 +920,7 @@ export function createGame(mount, cfg, ui) {
       const crowd = list.length > 1 ? 1.5 : 1;
       const target = Math.min(22 + wave * 3, 48) * crowd;
       for (const t of list) {
-        if (isHome(t)) continue;
+        if (zoneAt(t)) continue;
         const close = enemies.filter((e) => dist(t, e) < 60).length;
         for (let i = 0; i < Math.min(3, target - close); i++) {
           const roll = Math.random();
@@ -778,11 +930,11 @@ export function createGame(mount, cfg, ui) {
     }
     // Forget monsters that were left far behind everybody
     for (const e of [...enemies]) {
-      if (e.kind !== 'boss' && list.every((t) => dist(t, e) > 110)) removeEnemy(e);
+      if (e.kind !== 'boss' && present.length && present.every((t) => dist(t, e) > 110)) removeEnemy(e);
     }
 
     // Waves
-    if (list.length) {
+    if (present.length) {
       nextWave -= dt;
       if (nextWave <= 0) { startWave(); nextWave = 30; }
     }
@@ -895,7 +1047,7 @@ export function createGame(mount, cfg, ui) {
       netTimer = 0.05;
       net.send({
         t: 'p', x: +P.x.toFixed(2), z: +P.z.toFixed(2), v: +P.vis.toFixed(2), r: +P.rel.toFixed(2),
-        a: P.swing > 0 || charging ? 1 : 0, h: Math.ceil(P.hp), H: P.max, l: P.lv, d: dead ? 1 : 0,
+        a: P.swing > 0 || charging ? 1 : 0, h: Math.ceil(P.hp), H: P.max, l: P.lv, d: dead ? 1 : 0, g: ghost() ? 1 : 0,
       });
     }
     if (!isHost) return;
@@ -915,11 +1067,15 @@ export function createGame(mount, cfg, ui) {
         if (!remote) break;
         remote.tx = m.x; remote.tz = m.z; remote.tvis = m.v; remote.trel = m.r;
         remote.swing = m.a; remote.hp = m.h; remote.max = m.H; remote.lv = m.l;
+        remote.ghost = !!m.g;
         if (m.d && !remote.dead) {
           remote.dead = true;
-          banner('PARTNER FELL', '#ff4fa3');
+          banner(remote.name + ' FELL', '#ff4fa3');
           particles.burst(remote.x, 2, remote.z, remote.color, 50, 12, 1.4);
           checkMatchEnd();
+        } else if (!m.d && remote.dead) {
+          remote.dead = false;
+          banner(remote.name + ' IS BACK', '#2dff8f');
         }
         break;
       }
@@ -927,15 +1083,18 @@ export function createGame(mount, cfg, ui) {
       case 'dmg': {
         if (!isHost) break;
         const e = enemies.find((o) => o.id === m.id);
-        if (e) damageEnemy(e, m.v);
+        if (e) damageEnemy(e, m.v, true);
         break;
       }
       case 'snap': if (isGuest) applySnapshot(m); break;
       case 'k': {
         if (!isGuest) break;
-        // Kills by either player give XP and ultimate charge to both
-        if (!dead) gainXp(m.xp);
-        P.ult = Math.min(1, P.ult + (m.k === 'boss' ? 1 : 0.04));
+        // The killer gets all the coins, the partner a smaller share
+        const mine = m.by === 1;
+        gainCoins(mine ? m.coin : Math.round(m.coin * 0.3));
+        if (mine) P.mk++;
+        const bump = m.k === 'boss' ? 1 : 0.04;
+        P.ult = Math.min(1, P.ult + (mine ? bump : bump / 2));
         ringEffect(m.x, m.z, (ENEMY_TYPES[m.k]?.r || 1) * 2.5, m.c);
         particles.burst(m.x, 1.5, m.z, m.c, m.k === 'boss' ? 90 : 18, 12, m.k === 'boss' ? 2 : 1);
         sound.boom(m.k === 'boss');
@@ -984,9 +1143,10 @@ export function createGame(mount, cfg, ui) {
     updateEffects(dt);
     if (net) syncNet(dt);
 
-    if (pending > 0 && !dead) {
-      levelDelay -= dt;
-      if (levelDelay <= 0) openUpgrades();
+    if (!dead && P.regen > 0) P.hp = Math.min(P.max, P.hp + P.regen * dt);
+    if (dead && net && !finished) {
+      respawn -= dt;
+      if (respawn <= 0) revive();
     }
   }
 
@@ -1005,8 +1165,11 @@ export function createGame(mount, cfg, ui) {
     remote.model.visible = !remote.dead;
     remote.model.position.set(remote.x, 0, remote.z);
     remote.model.rotation.y = remote.vis;
-    remote.mark.position.y = 4.6 + Math.sin(t * 3) * 0.2;
-    remote.mark.rotation.y = t * 2;
+    remote.mark.position.y = 4.4 + Math.sin(t * 3) * 0.12;
+    if (remote.ghost !== remote.ghostShown) {
+      remote.ghostShown = remote.ghost;
+      setGhost(remote.model, remote.ghost);
+    }
     animateHero(remote.model, t, Math.min(1, remote.speedNow / peerHero.speed), remote.swing ? 0.6 : 0, remote.stride, remote.rel);
   }
 
@@ -1111,6 +1274,10 @@ export function createGame(mount, cfg, ui) {
     }
     model.rotation.y = P.vis;
     model.visible = !dead;
+    if (ghost() !== ghostShown) {
+      ghostShown = ghost();
+      setGhost(model, ghostShown);
+    }
     evoUpdate(performance.now() / 1000);
     animateHero(model, performance.now() / 1000, Math.max(moving, turning * 0.7), P.swing > 0 || charging ? 0.6 : 0, P.stride, P.rel);
     renderRemote(dt, performance.now() / 1000);
@@ -1131,11 +1298,12 @@ export function createGame(mount, cfg, ui) {
     composer.render();
 
     hudTimer -= dt;
-    if (hudTimer <= 0 && (!dead || net)) { hudTimer = 0.08; sendHud(); drawMinimap(); }
+    if (hudTimer <= 0 && (!dead || net)) { hudTimer = 0.08; sendHud(); drawMinimap(); if (mapOpen) drawFullMap(); }
   }
   const unlisten = net ? net.listen(onNet) : null;
   const unclose = net ? net.onClose(onPartnerLeft) : null;
   banner(net ? 'FIGHT TOGETHER' : 'LEAVE HOME TO FIGHT', hero.css);
+  recompute();
   loop();
 
   // ---------------- Cleanup ----------------
@@ -1174,6 +1342,9 @@ export function createGame(mount, cfg, ui) {
       attack: (on) => { attackHeld = !!on; },
       auto: () => { autoAttack = !autoAttack; },
       pause: togglePause,
+      buy,
+      map: toggleMap,
+      spectate: (i) => { spectateIdx = i; },
       charge: (on) => { if (on) charging = true; else releaseHeavy(); },
     },
   };

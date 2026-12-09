@@ -1,5 +1,5 @@
 // =====================================================================
-//  App.jsx - UI layer: main menu, in-game HUD, upgrades, game over
+//  App.jsx - UI layer: lobby, in-game HUD, shop menu, map, game over
 // =====================================================================
 import { useEffect, useRef, useState } from 'react';
 import { createGame } from './game/Game.js';
@@ -13,9 +13,10 @@ const cfg0 = () => ({ hero: 0, skin: 0, map: 0, dif: 0 });
 
 // Default HUD values used before the game sends its first update
 const DEFAULT_HUD = {
-  hp: 1, max: 1, xp: 0, lv: 1, wave: 1, sc: 0,
+  hp: 1, max: 1, coins: 0, mk: 0, lv: 1, wave: 1, sc: 0,
   d: 1, n: 1, q: 1, u: 0, ch: 0,
-  sh: 0, bs: 0, bp: 0, boss: -1, home: false, hz: '', aa: false, ak: false, tm: 0, pr: -1, pl: 1, pd: false,
+  sh: 0, bs: 0, bp: 0, boss: -1, home: '', hz: '', aa: false, ak: false, tm: 0, pr: -1, pl: 1, pd: false,
+  mp: false, ghost: false, rs: 0, po: [], ps: 0,
 };
 
 // Seconds -> mm:ss (or h:mm:ss after an hour)
@@ -33,14 +34,17 @@ const TIPS = [
   'Hold SPACE or the left mouse button to attack toward the cursor.',
   'Press T for non-stop attacks while you focus on dodging.',
   'SHIFT or right click dashes: you cannot be hurt while dashing.',
-  'Your champion evolves at levels 4, 8 and 12.',
-  'Go home to heal. Monsters cannot enter the sanctuary.',
+  'Your champion evolves as you buy more upgrades.',
+  'Go home to heal. Monsters cannot enter your house or the green shrines.',
+  'Stand in a green shrine and press ESC to spend coins on upgrades.',
+  'Press M to open the map. You are hidden while it is open.',
   'The longer you survive, the stronger the small monsters get.',
   'Each arena changes how monsters behave. Try them all.',
   'Co-op: create a room, send the code to a friend, and fight side by side.',
 ];
 
 const BEST_KEY = 'sf3d_best';
+const NAME_KEY = 'sf3d_name';
 
 // Detect touch devices (phones and tablets)
 const isTouch = () =>
@@ -49,6 +53,12 @@ const isTouch = () =>
 // Safe localStorage helpers
 const readBest = () => {
   try { return +localStorage.getItem(BEST_KEY) || 0; } catch { return 0; }
+};
+const readName = () => {
+  try { return localStorage.getItem(NAME_KEY) || ''; } catch { return ''; }
+};
+const writeName = (value) => {
+  try { localStorage.setItem(NAME_KEY, value); } catch { /* storage blocked */ }
 };
 const writeBest = (value) => {
   try { localStorage.setItem(BEST_KEY, value); } catch { /* storage blocked */ }
@@ -175,7 +185,7 @@ function HeroInfo({ hero, touch }) {
   );
 }
 
-function Menu({ cfg, pick, best, start, lobby }) {
+function Menu({ cfg, pick, best, start, lobby, name, setName }) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const touch = isTouch();
@@ -183,6 +193,9 @@ function Menu({ cfg, pick, best, start, lobby }) {
   const [tip, setTip] = useState(0);
   const [code, setCode] = useState('');
   const guest = lobby.link?.role === 'guest';
+  const hasName = name.trim().length > 0;
+  // The guest only watches the arena that the host picked
+  const pickRoom = (key, value) => { if (!guest) pick(key, value); };
   const sfx = useRef(null);
   const blip = (freq) => sfx.current?.play(freq, 0.14, 'sine', 0.04);
 
@@ -228,6 +241,7 @@ function Menu({ cfg, pick, best, start, lobby }) {
 
       <header className="menu-head">
         <h1>SPARKFALL</h1>
+        <span className="lobby-tag">LOBBY</span>
         <span className="best">BEST SCORE <b>{best}</b></span>
       </header>
 
@@ -238,7 +252,7 @@ function Menu({ cfg, pick, best, start, lobby }) {
           <div className="ring ring-a" />
           <div className="ring ring-b" />
           <div className="beam" key={'beam-' + hero.id} />
-          {view === 'hero'
+          {view === 'hero' && !guest
             ? <HeroPreview idx={cfg.hero} skin={cfg.skin} />
             : <ArenaStage idx={cfg.map} />}
           <div className="platform" />
@@ -259,7 +273,7 @@ function Menu({ cfg, pick, best, start, lobby }) {
                 key={h.id}
                 className={'hero-card' + (cfg.hero === i ? ' on' : '')}
                 style={{ '--c': h.css }}
-                onClick={() => { pick('hero', i); setView('hero'); blip(760 + i * 90); }}
+                onClick={() => { pick('hero', i); setView(guest ? 'map' : 'hero'); blip(760 + i * 90); }}
                 aria-pressed={cfg.hero === i}
               >
                 <i />
@@ -276,7 +290,8 @@ function Menu({ cfg, pick, best, start, lobby }) {
               key={m.id}
               className={'map' + (cfg.map === i ? ' on' : '')}
               style={{ '--a': m.css[0], '--b': m.css[1] }}
-              onClick={() => { pick('map', i); setView('map'); blip(480 + i * 70); }}
+              disabled={guest}
+              onClick={() => { pickRoom('map', i); setView('map'); blip(480 + i * 70); }}
             >
               <b>{m.n}</b>
               <small>{m.d}</small>
@@ -286,7 +301,7 @@ function Menu({ cfg, pick, best, start, lobby }) {
           <div className="lbl">DIFFICULTY</div>
           <div className="dif">
             {DIFFS.map((d, i) => (
-              <button key={d.n} className={cfg.dif === i ? 'on' : ''} onClick={() => pick('dif', i)}>
+              <button key={d.n} className={cfg.dif === i ? 'on' : ''} disabled={guest} onClick={() => pickRoom('dif', i)}>
                 {d.n}
               </button>
             ))}
@@ -296,26 +311,40 @@ function Menu({ cfg, pick, best, start, lobby }) {
           <div className="coop">
             {!lobby.link && (
               <>
-                <button className="coop-btn" disabled={lobby.busy} onClick={lobby.create}>CREATE ROOM</button>
+                <input
+                  className="name-in"
+                  value={name}
+                  maxLength={12}
+                  placeholder="YOUR NAME"
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <button className="coop-btn" disabled={lobby.busy || !hasName} onClick={lobby.create}>CREATE ROOM</button>
                 <div className="join-row">
                   <input
                     value={code}
                     maxLength={5}
                     placeholder="CODE"
                     onChange={(e) => setCode(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && code.length === 5) lobby.join(code); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && code.length === 5 && hasName) lobby.join(code); }}
                   />
-                  <button className="coop-btn" disabled={lobby.busy || code.length < 5} onClick={() => lobby.join(code)}>JOIN</button>
+                  <button className="coop-btn" disabled={lobby.busy || !hasName || code.length < 5} onClick={() => lobby.join(code)}>JOIN</button>
                 </div>
               </>
             )}
             {lobby.link && (
               <>
                 <div className="room-code">ROOM <b>{lobby.link.code}</b></div>
-                <div className="room-state">
-                  {lobby.peer
-                    ? 'Partner ready: ' + HEROES[lobby.peer.hero].n
-                    : guest ? 'Connected' : 'Waiting for your friend...'}
+                <div className="roster">
+                  <div className="r-bar" style={{ '--c': hero.css }}>
+                    <b>{name || 'YOU'}</b><span>{hero.n}</span><em>{guest ? '' : 'HOST'}</em>
+                  </div>
+                  {lobby.peer ? (
+                    <div className="r-bar" style={{ '--c': HEROES[lobby.peer.hero].css }}>
+                      <b>{lobby.peer.name || 'PLAYER'}</b><span>{HEROES[lobby.peer.hero].n}</span><em>{guest ? 'HOST' : ''}</em>
+                    </div>
+                  ) : (
+                    <div className="r-bar wait"><b>Waiting for your friend...</b></div>
+                  )}
                 </div>
                 {guest && <small>The host picks the arena and difficulty.</small>}
                 <button className="coop-btn" onClick={lobby.leave}>LEAVE ROOM</button>
@@ -354,7 +383,9 @@ function Skill({ keyName, name, value, ult }) {
 function StatusTags({ hud }) {
   return (
     <div className="tags">
-      {hud.home && <span className="tag g">HOME · HEALING</span>}
+      {hud.home === 'home' && <span className="tag g">HOME · HEALING</span>}
+      {hud.home === 'shrine' && <span className="tag g">SHRINE · PRESS ESC TO UPGRADE</span>}
+      {hud.ghost && <span className="tag b">HIDDEN</span>}
       {hud.hz === 'lava' && <span className="tag r">LAVA</span>}
       {hud.hz === 'plasma' && <span className="tag r">PLASMA</span>}
       {hud.hz === 'ice' && <span className="tag b">SLOWED</span>}
@@ -377,7 +408,7 @@ function GameOver({ result, best, retry, menu, waiting }) {
       {waiting && <p>The host can start another match.</p>}
       <div className="opts">
         {!waiting && <button className="btn go" onClick={retry}>RETRY</button>}
-        <button className="btn" onClick={menu}>{waiting ? 'BACK TO LOBBY' : 'MENU'}</button>
+        <button className="btn" onClick={menu}>LOBBY</button>
       </div>
     </div>
   );
@@ -390,12 +421,12 @@ export default function App() {
   const [screen, setScreen] = useState('menu');
   const [cfg, setCfg] = useState(cfg0);
   const [hud, setHud] = useState(DEFAULT_HUD);
-  const [upgrades, setUpgrades] = useState(null);
   const [paused, setPaused] = useState(false);
+  const [menuInfo, setMenuInfo] = useState(null);
+  const [name, setNameState] = useState(readName);
   const [result, setResult] = useState(null);
   const [banner, setBanner] = useState(null);
   const [flash, setFlash] = useState(0);
-  const [bigMap, setBigMap] = useState(false);
   const [best, setBest] = useState(readBest);
 
   // Co-op room: the link to the friend, their champion, and lobby messages
@@ -410,6 +441,7 @@ export default function App() {
 
   const mount = useRef(null);
   const mini = useRef(null);
+  const full = useRef(null);
   const moveBase = useRef(null);
   const moveKnob = useRef(null);
   const aimBase = useRef(null);
@@ -417,6 +449,9 @@ export default function App() {
   const game = useRef(null);
   const flashRef = useRef(null);
 
+  const setName = (v) => { setNameState(v); writeName(v.trim()); };
+  const nameRef = useRef(name);
+  nameRef.current = name;
   const touch = isTouch();
   const hero = HEROES[cfg.hero];
   linkRef.current = link;
@@ -427,13 +462,21 @@ export default function App() {
   // Talk to the friend while in the lobby (the game takes over once it starts)
   useEffect(() => {
     if (!link) return undefined;
-    const sendSelection = () => link.send({ t: 'sel', hero: cfgRef.current.hero, skin: cfgRef.current.skin });
+    const sendSelection = () => link.send({ t: 'sel', hero: cfgRef.current.hero, skin: cfgRef.current.skin, name: nameRef.current.trim() });
+    // The host tells the guest which arena and difficulty are picked
+    const sendRoom = () => {
+      if (link.role === 'host') link.send({ t: 'room', map: cfgRef.current.map, dif: cfgRef.current.dif });
+    };
     sendSelection();
     const off = link.listen((m) => {
       if (m.t === 'sel') {
         const first = !peerRef.current;
-        setPeer({ hero: m.hero, skin: m.skin });
+        setPeer({ hero: m.hero, skin: m.skin, name: m.name });
         if (first) sendSelection();   // answer once so both sides know each other
+        sendRoom();
+      }
+      if (m.t === 'room' && link.role === 'guest') {
+        setCfg((c) => ({ ...c, map: m.map, dif: m.dif }));
       }
       if (m.t === 'start' && screenRef.current !== 'play') {
         setCfg((c) => ({ ...c, map: m.map, dif: m.dif }));
@@ -450,8 +493,13 @@ export default function App() {
 
   // Tell the friend when this player changes champion or skin
   useEffect(() => {
-    if (link?.open) link.send({ t: 'sel', hero: cfg.hero, skin: cfg.skin });
-  }, [cfg.hero, cfg.skin]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (link?.open) link.send({ t: 'sel', hero: cfg.hero, skin: cfg.skin, name: name.trim() });
+  }, [cfg.hero, cfg.skin, name]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The host keeps the guest's arena view in sync
+  useEffect(() => {
+    if (link?.open && link.role === 'host') link.send({ t: 'room', map: cfg.map, dif: cfg.dif });
+  }, [cfg.map, cfg.dif]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openRoom = async (action) => {
     setBusy(true);
@@ -480,17 +528,18 @@ export default function App() {
     const coop = !!(linkRef.current && peerRef.current && linkRef.current.open);
     const instance = createGame(mount.current, {
       ...cfg,
+      name: nameRef.current.trim() || 'PLAYER',
       net: coop ? linkRef.current : null,
       peer: coop ? peerRef.current : null,
     }, {
       mini,
+      full,
       jm: [moveBase.current, moveKnob.current],
       ja: [aimBase.current, aimKnob.current],
       hud: setHud,
       banner: setBanner,
       flash: setFlash,
-      levelUp: setUpgrades,
-      pause: setPaused,
+      pause: (open, info) => { setPaused(!!open); setMenuInfo(open ? info : null); },
       over: (r) => {
         setResult(r);
         setBest((previous) => {
@@ -506,8 +555,8 @@ export default function App() {
     return () => {
       instance.dispose();
       game.current = null;
-      setUpgrades(null);
       setPaused(false);
+      setMenuInfo(null);
       setBanner(null);
       setHud(DEFAULT_HUD);
     };
@@ -525,15 +574,6 @@ export default function App() {
     });
   }, [flash]);
 
-  // "M" toggles the big minimap
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.key.toLowerCase() === 'm') setBigMap((b) => !b);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
   const pick = (key, value) => setCfg((c) => ({ ...c, [key]: value }));
   const play = () => {
     // The host tells the friend to start with the same arena and difficulty
@@ -544,7 +584,7 @@ export default function App() {
 
   return (
     <>
-      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} lobby={lobby} />}
+      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} lobby={lobby} name={name} setName={setName} />}
 
       {screen === 'over' && result && (
         <GameOver result={result} best={best} retry={play} menu={() => setScreen('menu')} waiting={link?.role === 'guest' && !!peer} />
@@ -567,11 +607,11 @@ export default function App() {
               <div className="box" style={{ '--hc': hero.css }}>
                 <div>{hero.n} · HP {Math.ceil(hud.hp)}/{hud.max} · LV {hud.lv}</div>
                 <div className="bar hp"><i style={{ width: (hud.hp / hud.max) * 100 + '%' }} /></div>
-                <div className="bar xp"><i style={{ width: hud.xp * 100 + '%' }} /></div>
+                <div className="coins">COINS <b>{hud.coins}</b> · KILLS <b>{hud.mk}</b></div>
                 <StatusTags hud={hud} />
                 {hud.pr >= 0 && peer && (
                   <div className="partner">
-                    <div>{HEROES[peer.hero].n} · LV {hud.pl}{hud.pd ? ' · DOWN' : ''}</div>
+                    <div>{peer.name || 'PARTNER'} · {HEROES[peer.hero].n} · LV {hud.pl}{hud.pd ? ' · DOWN' : ''}</div>
                     <div className="bar hp"><i style={{ width: Math.max(0, hud.pr) * 100 + '%' }} /></div>
                   </div>
                 )}
@@ -579,8 +619,8 @@ export default function App() {
               <div className="right">
                 <div>WAVE <b>{hud.wave}</b> · SCORE <b>{hud.sc}</b></div>
                 <div>TIME <b>{formatTime(hud.tm)}</b></div>
-                <canvas ref={mini} className={'mini' + (bigMap ? ' big' : '')} width={256} height={256} />
-                {!touch && <small className="hint">M - MAP · N - SOUND</small>}
+                <canvas ref={mini} className="mini" width={256} height={256} />
+                <button className="map-btn" onClick={() => api()?.map()}>MAP{!touch && ' (M)'}</button>
               </div>
             </div>
             {hud.boss >= 0 && (
@@ -627,28 +667,66 @@ export default function App() {
             </div>
           )}
 
-          {paused && (
-            <div className="ov">
-              <h2>PAUSED</h2>
-              <p>Press ESC to resume</p>
-              <div className="opts">
-                <button className="btn go" onClick={() => api()?.pause()}>RESUME</button>
-                <button className="btn" onClick={() => setScreen('menu')}>MENU</button>
+          {hud.mp && (
+            <div className="ov map-ov" onClick={() => api()?.map()}>
+              <canvas ref={full} width={640} height={640} className="full-map" />
+              <p>Press M or click to close. You are hidden while the map is open.</p>
+            </div>
+          )}
+
+          {hud.rs > 0 && (
+            <div className="down">
+              <h2>YOU FELL</h2>
+              <div className="count">{hud.rs}</div>
+              <p>Back in the fight soon. Watch a teammate:</p>
+              <div className="spec">
+                {hud.po.map((o, i) => (
+                  <button key={i} className={hud.ps === i ? 'on' : ''} disabled={o.dead} onClick={() => api()?.spectate(i)}>
+                    <i style={{ background: HEROES.find((h) => h.id === o.h)?.css || '#fff' }} />
+                    {o.n || 'PLAYER'}{o.dead ? ' (down)' : ''}
+                  </button>
+                ))}
               </div>
             </div>
           )}
 
-          {upgrades && (
-            <div className="ov">
-              <h2 className="level-title">LEVEL {hud.lv}</h2>
-              <p>Choose an upgrade</p>
-              <div className="cards">
-                {upgrades.map((u, i) => (
-                  <button key={i} className="card" style={{ animationDelay: i * 0.12 + 's' }} onClick={() => { u.f(); setUpgrades(null); }}>
-                    <b>{u.n}</b>
-                    <span>{u.d}</span>
-                  </button>
-                ))}
+          {paused && menuInfo && (
+            <div className="ov shop-ov">
+              <h2>{menuInfo.shop ? 'UPGRADE SHRINE' : 'PAUSED'}</h2>
+              <div className="coin-big">COINS <b>{menuInfo.coins}</b></div>
+              <div className="shop-grid">
+                <div className="stats-box">
+                  <h3>STATS</h3>
+                  {menuInfo.stats.map(([k, v]) => (
+                    <div className="st" key={k}><span>{k}</span><b>{v}</b></div>
+                  ))}
+                </div>
+                {menuInfo.shop ? (
+                  <div className="shop-box">
+                    <h3>UPGRADES</h3>
+                    {menuInfo.shop.map((s) => (
+                      <div className="item" key={s.id}>
+                        <div className="meta">
+                          <b>{s.n} <small>{s.level}/{s.max}</small></b>
+                          <span>{s.d}: {s.now}{s.maxed ? ' (MAX)' : ' > ' + s.next}</span>
+                        </div>
+                        <button className="buy" disabled={!s.can} onClick={() => api()?.buy(s.id)}>
+                          {s.maxed ? 'MAX' : s.cost}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="shop-box hint-box">
+                    <h3>UPGRADES</h3>
+                    <p>Find a green circle on the ground, stand inside it and press ESC to buy upgrades with your coins.</p>
+                  </div>
+                )}
+              </div>
+              <p>Press ESC to resume. Other players see you as faded while this menu is open.</p>
+              <div className="opts">
+                <button className="btn go" onClick={() => api()?.pause()}>RESUME</button>
+                <button className="btn" onClick={() => setScreen('menu')}>LOBBY</button>
               </div>
             </div>
           )}

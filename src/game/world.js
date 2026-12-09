@@ -2,7 +2,7 @@
 //  world.js - huge arena, solid colliders, crystals, dust, sanctuary
 // =====================================================================
 import * as THREE from 'three';
-import { ARENA, HOME } from './config.js';
+import { ARENA, HOMES } from './config.js';
 import { mat } from './models.js';
 
 const CELL = 16;
@@ -77,7 +77,7 @@ export function buildProp(map, color) {
   return group;
 }
 
-export function buildWorld(scene, map) {
+export function buildWorld(scene, map, homeCount = 1) {
   const rand = seeded(map.id.length * 7919 + 13);
   const size = ARENA * 2;
   // Washed-out neon: pull each glow color toward gray so it is not blinding
@@ -107,11 +107,13 @@ export function buildWorld(scene, map) {
   const boxes = [];       // rectangles (house walls)
   const hazards = [];
 
+  const shrines = [];
   const spot = (radius) => {
     for (let tries = 0; tries < 60; tries++) {
       const x = (rand() - 0.5) * (size - 24);
       const z = (rand() - 0.5) * (size - 24);
-      if (Math.hypot(x - HOME.x, z - HOME.z) < HOME.r + radius + 14) continue;
+      if (HOMES.some((h) => Math.hypot(x - h.x, z - h.z) < h.r + radius + 14)) continue;
+      if (shrines.some((s) => Math.hypot(x - s.x, z - s.z) < s.r + radius + 6)) continue;
       // Keep a wide gap between solid things so nobody gets wedged
       if (obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.r + radius + 7)) continue;
       return { x, z };
@@ -155,6 +157,34 @@ export function buildWorld(scene, map) {
     });
   });
 
+  // Upgrade shrines: green circles, few and spread out. Standing inside one hides
+  // you from monsters and ESC opens the shop.
+  const shrineGlow = mat(calm(0x2dff8f), 0.8);
+  const shrineDisc = new THREE.MeshBasicMaterial({ color: 0x2dff8f, transparent: true, opacity: 0.12, depthWrite: false });
+  const shrineBeam = new THREE.MeshBasicMaterial({ color: 0x2dff8f, transparent: true, opacity: 0.1, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+  const shrineSpin = [];
+  for (let tries = 0; tries < 600 && shrines.length < 14; tries++) {
+    const p = spot(9);
+    if (!p) continue;
+    // Far from every other shrine so they are well distributed
+    if (shrines.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < 110)) continue;
+    const shrine = { ...p, r: 7 };
+    shrines.push(shrine);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(shrine.r, 40), shrineDisc);
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.set(p.x, 0.07, p.z);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(shrine.r, 0.14, 8, 64), shrineGlow);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.set(p.x, 0.12, p.z);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 30, 20, 1, true), shrineBeam);
+    beam.position.set(p.x, 15, p.z);
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(1), shrineGlow);
+    crystal.position.set(p.x, 2.6, p.z);
+    crystal.scale.y = 1.7;
+    scene.add(disc, rim, beam, crystal);
+    shrineSpin.push(crystal);
+  }
+
   // Hazard pools
   const hazardMat = new THREE.MeshBasicMaterial({ color: map.glow[1], transparent: true, opacity: 0.12, depthWrite: false });
   for (let i = 0; i < 110; i++) {
@@ -171,31 +201,36 @@ export function buildWorld(scene, map) {
     scene.add(disc, rim);
   }
 
-  // Sanctuary: every wall is solid and the front is open
+  // Sanctuaries: every wall is solid and the front is open
   const wallMat = mat(0x1d2340, 0, 0.8, 0.3);
-  const addWall = (x, z, w, d) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, 4.5, d), wallMat);
-    m.position.set(x, 2.25, z);
-    const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.15, 0.2, d + 0.15), glowMats[0]);
+  const addWall = (x, z, width, depth) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, 4.5, depth), wallMat);
+    mesh.position.set(x, 2.25, z);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(width + 0.15, 0.2, depth + 0.15), glowMats[0]);
     top.position.set(x, 4.6, z);
-    scene.add(m, top);
-    boxes.push({ x, z, hw: w / 2, hd: d / 2 });
+    scene.add(mesh, top);
+    boxes.push({ x, z, hw: width / 2, hd: depth / 2 });
   };
-  addWall(HOME.x, HOME.z + 7, 16, 1.2);
-  addWall(HOME.x - 8, HOME.z + 2, 1.2, 10);
-  addWall(HOME.x + 8, HOME.z + 2, 1.2, 10);
 
-  const spinners = [];
-  const heart = new THREE.Mesh(new THREE.OctahedronGeometry(1.4), glowMats[2]);
-  heart.position.set(HOME.x, 8, HOME.z + 7);
-  heart.scale.y = 1.8;
-  scene.add(heart);
-  spinners.push(heart);
-  for (const [r, m] of [[HOME.r, glowMats[0]], [HOME.r - 1.2, glowMats[2]]]) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.12, 8, 80), m);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(HOME.x, 0.12, HOME.z);
-    scene.add(ring);
+  const homes = HOMES.slice(0, homeCount);
+  const spinners = [...shrineSpin];
+  for (const home of homes) {
+    // dir flips the house so its back wall always faces the arena edge
+    addWall(home.x, home.z + 7 * home.dir, 16, 1.2);
+    addWall(home.x - 8, home.z + 2 * home.dir, 1.2, 10);
+    addWall(home.x + 8, home.z + 2 * home.dir, 1.2, 10);
+
+    const heart = new THREE.Mesh(new THREE.OctahedronGeometry(1.4), glowMats[2]);
+    heart.position.set(home.x, 8, home.z + 7 * home.dir);
+    heart.scale.y = 1.8;
+    scene.add(heart);
+    spinners.push(heart);
+    for (const [r, material] of [[home.r, glowMats[0]], [home.r - 1.2, glowMats[2]]]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.12, 8, 80), material);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(home.x, 0.12, home.z);
+      scene.add(ring);
+    }
   }
 
   // Motes anchored to the ground across the whole arena, drifting gently
@@ -274,5 +309,5 @@ export function buildWorld(scene, map) {
     hazardMat.opacity = 0.11 + Math.sin(t * 3) * 0.03;
   }
 
-  return { obstacles, hazards, collide, move, blocked, animate };
+  return { obstacles, hazards, shrines, homes, collide, move, blocked, animate };
 }

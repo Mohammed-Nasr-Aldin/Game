@@ -89,5 +89,10 @@ export const DIFFS = [
 ];
 
 export const ARENA = 285;                      // half size: 10x the area of the old 90
-export const HOME = { x: 0, z: 262, r: 11 };   // sanctuary near the south wall
+// Two sanctuaries, one near each end of the arena (versus mode uses both)
+export const HOMES = [
+  { x: 0, z: 262, r: 11, dir: 1 },
+  { x: 0, z: -262, r: 11, dir: -1 },
+];
+export const HOME = HOMES[0];
 export const PLAYER_RADIUS = 1.05;
