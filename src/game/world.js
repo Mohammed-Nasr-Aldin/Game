@@ -80,13 +80,15 @@ export function buildProp(map, color) {
 export function buildWorld(scene, map) {
   const rand = seeded(map.id.length * 7919 + 13);
   const size = ARENA * 2;
-  const glowMats = map.glow.map((c) => mat(c, 1.1));
+  // Washed-out neon: pull each glow color toward gray so it is not blinding
+  const calm = (c) => new THREE.Color(c).lerp(new THREE.Color(0x8a90a4), 0.4);
+  const glowMats = map.glow.map((c) => mat(calm(c), 0.55));
 
   // Floor
   const tex = floorTexture(map);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(size, size),
-    new THREE.MeshStandardMaterial({ color: new THREE.Color(map.floor).multiplyScalar(5), emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.3, roughness: 0.8, metalness: 0.2 }),
+    new THREE.MeshStandardMaterial({ color: new THREE.Color(map.floor).multiplyScalar(3.5), emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.08, roughness: 0.8, metalness: 0.2 }),
   );
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
@@ -154,7 +156,7 @@ export function buildWorld(scene, map) {
   });
 
   // Hazard pools
-  const hazardMat = new THREE.MeshBasicMaterial({ color: map.glow[1], transparent: true, opacity: 0.2, depthWrite: false });
+  const hazardMat = new THREE.MeshBasicMaterial({ color: map.glow[1], transparent: true, opacity: 0.12, depthWrite: false });
   for (let i = 0; i < 110; i++) {
     const r = 4 + rand() * 5;
     const p = spot(r);
@@ -206,7 +208,7 @@ export function buildWorld(scene, map) {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: map.glow[k], size: 0.2, transparent: true, opacity: 0.75, depthWrite: false }));
+    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: map.glow[k], size: 0.2, transparent: true, opacity: 0.5, depthWrite: false }));
     scene.add(points);
     return points;
   });
@@ -268,8 +270,8 @@ export function buildWorld(scene, map) {
     motes.forEach((m, i) => {
       m.position.set(Math.sin(t * 0.6 + i * 2) * 0.7, Math.sin(t * 1.1 + i) * 0.25, Math.cos(t * 0.5 + i * 2) * 0.7);
     });
-    glowMats.forEach((m, i) => { m.emissiveIntensity = 1.1 + Math.sin(t * 2 + i * 2) * 0.35; });
-    hazardMat.opacity = 0.18 + Math.sin(t * 3) * 0.05;
+    glowMats.forEach((m, i) => { m.emissiveIntensity = 0.55 + Math.sin(t * 2 + i * 2) * 0.2; });
+    hazardMat.opacity = 0.11 + Math.sin(t * 3) * 0.03;
   }
 
   return { obstacles, hazards, collide, move, blocked, animate };

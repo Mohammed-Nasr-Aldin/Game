@@ -175,7 +175,7 @@ export function createSound() {
           }
         }
         if (step % 4 === 0) tone(root, root * 0.98, track.beat * 3, 'triangle', 0.08, { cutoff: 500 });
-        if (step % 8 === 0) tone(120, 40, 0.18, 'sine', 0.12);
+        if (track.kick !== false && step % 8 === 0) tone(120, 40, 0.18, 'sine', 0.12);
         if (step % track.hat === 2) noise(0.04, 0.012, 9000);
         if (step % 6 === 3) tone(root * 8 * (step % 12 === 3 ? 1.5 : 1), root * 8, 0.3, 'sine', 0.018, { wet: true });
         step++;
@@ -198,7 +198,7 @@ export function createLightTrail(scene, color, count = 70, life = 6) {
   g.fillStyle = grad;
   g.fillRect(0, 0, 128, 128);
   const texture = new THREE.CanvasTexture(c);
-  const geometry = new THREE.PlaneGeometry(16, 16);
+  const geometry = new THREE.PlaneGeometry(15, 15);
   const pools = Array.from({ length: count }, () => {
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
       map: texture, color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false,
@@ -211,7 +211,7 @@ export function createLightTrail(scene, color, count = 70, life = 6) {
   let next = 0, lastX = Infinity, lastZ = Infinity;
 
   function update(dt, x, z) {
-    if (Math.hypot(x - lastX, z - lastZ) > 3) {
+    if (Math.hypot(x - lastX, z - lastZ) > 2.5) {
       const p = pools[next];
       next = (next + 1) % count;
       p.age = 0;
@@ -224,7 +224,8 @@ export function createLightTrail(scene, color, count = 70, life = 6) {
       if (!p.mesh.visible) continue;
       p.age += dt;
       const fade = Math.max(0, 1 - p.age / life);
-      p.mesh.material.opacity = 0.075 * fade * fade * Math.min(1, p.age * 3);
+      // Linear fade: the light dies out slowly over the full 10 seconds
+      p.mesh.material.opacity = 0.1 * fade * Math.min(1, p.age * 3);
       if (fade <= 0) p.mesh.visible = false;
     }
   }

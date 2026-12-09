@@ -72,11 +72,15 @@ export function buildHero(hero, skinIndex = 0) {
   };
   const leg = (side) => {
     const p = group(body, side * 0.27, 1.12, 0);
+    p.rotation.order = 'YXZ';   // turn the leg first, then swing it
     add(p, G.cyl(0.19, 0.15, 0.55), armor, 0, -0.28, 0);
     add(p, G.oct(0.15), gold, 0, -0.55, 0.1);
-    add(p, G.cyl(0.15, 0.2, 0.55), armor, 0, -0.78, 0);
-    add(p, G.box(0.3, 0.18, 0.5), gold, 0, -1.02, 0.08);
-    add(p, G.box(0.06, 0.4, 0.04), glowB, 0, -0.78, 0.19);
+    // The shin hangs from the knee so it can bend
+    const shin = group(p, 0, -0.55, 0);
+    add(shin, G.cyl(0.15, 0.2, 0.55), armor, 0, -0.23, 0);
+    add(shin, G.box(0.3, 0.18, 0.5), gold, 0, -0.47, 0.08);
+    add(shin, G.box(0.06, 0.4, 0.04), glowB, 0, -0.23, 0.19);
+    p.userData.shin = shin;
     return p;
   };
   const armL = arm(-1), armR = arm(1), legL = leg(-1), legR = leg(1);
@@ -154,17 +158,27 @@ export function buildHero(hero, skinIndex = 0) {
 }
 
 // t = time, move = 0..1 walking amount, attack = 0..1 swing, stride = walk phase
-export function animateHero(g, t, move, attack = 0, stride = t * 10) {
+export function animateHero(g, t, move, attack = 0, stride = t * 10, moveYaw = 0) {
   const u = g.userData;
-  const swing = Math.sin(stride) * 0.75 * move;
-  u.legL.rotation.x = swing;
-  u.legR.rotation.x = -swing;
+  // moveYaw = walking direction relative to where the body faces.
+  // Legs turn toward it, so strafing and backpedaling look natural.
+  let rel = moveYaw, dir = 1;
+  if (Math.abs(rel) > Math.PI / 2) { rel -= Math.sign(rel) * Math.PI; dir = -1; }
+  const swing = Math.sin(stride) * 0.95 * move * dir;
+  for (const [leg, sign] of [[u.legL, 1], [u.legR, -1]]) {
+    const phase = stride + (sign > 0 ? 0 : Math.PI);
+    leg.rotation.y = rel * 0.85 * move;
+    leg.rotation.x = Math.sin(phase) * 0.95 * move * dir;
+    // The knee bends while the leg swings forward, lifting the foot off the ground
+    leg.userData.shin.rotation.x = Math.max(0, -Math.cos(phase) * dir) * 1.25 * move;
+  }
   u.armL.rotation.x = -swing * 0.8 + Math.sin(t * 2) * 0.05;
   u.armL.rotation.z = -0.12;
   u.armR.rotation.x = attack > 0 ? -1.25 - attack * 0.4 : swing * 0.8;
   u.armR.rotation.z = 0.12;
-  u.body.position.y = Math.abs(Math.cos(stride)) * 0.12 * move + Math.sin(t * 2) * 0.04;
-  u.body.rotation.x = move * 0.13;
+  u.body.position.y = Math.abs(Math.cos(stride)) * 0.16 * move + Math.sin(t * 2) * 0.04;
+  u.body.rotation.x = move * 0.13 * Math.cos(moveYaw);
+  u.body.rotation.z = -move * 0.1 * Math.sin(moveYaw);
   u.core.scale.setScalar(1 + Math.sin(t * 5) * 0.25);
   u.cape.forEach((c, i) => { c.rotation.x = 0.12 + move * 0.7 + Math.sin(t * 4 + i * 0.7) * 0.09; });
   u.spin.forEach((s, i) => { s.rotation.x = Math.sin(t + i) * 0.4; s.rotation.y = t * (1 + i * 0.4); });

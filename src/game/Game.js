@@ -13,6 +13,7 @@ import { buildWorld } from './world.js';
 import { createAbilities } from './abilities.js';
 import { createWeather } from './weather.js';
 
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
@@ -20,6 +21,7 @@ export function createGame(mount, cfg, ui) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const diff = DIFFS[cfg.dif];
+  const skin = hero.skins[cfg.skin] || hero.skins[0];
 
   // ---------------- Scene, camera, lights ----------------
   const scene = new THREE.Scene();
@@ -33,19 +35,19 @@ export function createGame(mount, cfg, ui) {
   // Bloom makes every neon part glow
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.65, 0.45, 0.35);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.4, 0.4, 0.45);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const particles = createParticles(scene);
   const sound = createSound();
-  const trail = createLightTrail(scene, 0x9fb8ff);
+  const trail = createLightTrail(scene, new THREE.Color(skin.c1).lerp(new THREE.Color(0x8890a8), 0.5), 130, 10);
 
   // Dim world light + a soft light around the player only
-  scene.add(new THREE.HemisphereLight(map.sky, 0x202038, 0.8));
-  const moon = new THREE.DirectionalLight(0xb8d0ff, 0.5);
+  scene.add(new THREE.HemisphereLight(map.sky, 0x202038, 0.28));
+  const moon = new THREE.DirectionalLight(0xb8d0ff, 0.12);
   moon.position.set(-20, 40, 20);
   scene.add(moon);
-  const lamp = new THREE.PointLight(0xdfe8ff, 260, 40, 1.7);
+  const lamp = new THREE.PointLight(new THREE.Color(skin.c1).lerp(new THREE.Color(0xffffff), 0.15), 140, 24, 1.8);
   scene.add(lamp);
 
   const world = buildWorld(scene, map);
@@ -53,12 +55,11 @@ export function createGame(mount, cfg, ui) {
   sound.music(map.music);
 
   // ---------------- State ----------------
-  const skin = hero.skins[cfg.skin] || hero.skins[0];
   const model = buildHero(hero, cfg.skin);
   scene.add(model);
   const P = {
     x: HOME.x, z: HOME.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
-    dmg: 1, rate: 1, face: Math.PI, xp: 0, need: 140, lv: 1,
+    dmg: 1, rate: 1, face: Math.PI, vis: Math.PI, rel: 0, xp: 0, need: 140, lv: 1,
     dash: 0, dashTime: 0, dx: 0, dz: -1, nova: 0, q: 0, ult: 0,
     shield: 0, boostSpeed: 0, boostPower: 0, fire: 0, hurt: 0,
     vx: 0, vz: 0, stride: 0, swing: 0, combo: 0,
@@ -88,6 +89,7 @@ export function createGame(mount, cfg, ui) {
   const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), -1);
   const aimPoint = new THREE.Vector3();
   let mouseDown = false;
+  let autoAttack = false;   // permanent attack toggle (key T or on-screen button)
   let clicked = false;
   let attackHeld = false;   // on-screen attack button
   const sticks = { move: null, aim: null };
@@ -157,22 +159,42 @@ export function createGame(mount, cfg, ui) {
     setMouse(e);
     if (paused || dead) return;
     if (e.button === 0) { mouseDown = true; clicked = true; }
-    if (e.button === 2) charging = true;
+    if (e.button === 2) dash();            // right click = dash (same as Shift)
+    if (e.button === 1) charging = true;   // middle click = heavy attack
   };
   const onMouseUp = (e) => {
     if (e.button === 0) mouseDown = false;
-    if (e.button === 2) releaseHeavy();
+    if (e.button === 1) releaseHeavy();
   };
+  // ESC pauses and resumes (not while the upgrade screen is open)
+  let manualPause = false;
+  function togglePause() {
+    if (dead) return;
+    if (manualPause) {
+      manualPause = false;
+      paused = false;
+      ui.pause?.(false);
+    } else if (!paused) {
+      manualPause = true;
+      paused = true;
+      onBlur();
+      ui.pause?.(true);
+    }
+  }
+
   const onKeyDown = (e) => {
     keys[e.code] = true;
     if (e.ctrlKey || e.altKey) e.preventDefault();
     if (e.code === 'KeyN' && !e.repeat) sound.toggle();
-    if (e.code === 'Space') { e.preventDefault(); dash(); }
+    if (e.code === 'Space') e.preventDefault();
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) dash();
     if (e.repeat) return;
+    if (e.code === 'Escape') togglePause();
     if (e.code === 'KeyQ') skill();
     if (e.code === 'KeyE') nova();
     if (e.code === 'KeyR') ultimate();
     if (e.code === 'KeyF') charging = true;
+    if (e.code === 'KeyT') autoAttack = !autoAttack;
   };
   const onKeyUp = (e) => {
     keys[e.code] = false;
@@ -292,12 +314,18 @@ export function createGame(mount, cfg, ui) {
       gunner: { hp: 36, speed: 3.6, r: 0.9, dmg: 8, color: 0x27c8ff, xp: 18 },
       boss: { hp: 900, speed: 3.4, r: 3, dmg: 22, color: 0xff2ea6, xp: 200 },
     }[kind];
-    const hp = T.hp * diff.hp * map.foe.hp * (1 + wave * 0.12);
+    const minutes = time / 60;
+    const grow = kind === 'boss' ? { hp: 1, dmg: 1, speed: 1 } : {
+      hp: 1 + minutes * 0.14,
+      dmg: 1 + Math.min(minutes, 20) * 0.06,
+      speed: 1 + Math.min(minutes, 10) * 0.03,
+    };
+    const hp = T.hp * diff.hp * map.foe.hp * grow.hp * (1 + wave * 0.12);
     const group = buildEnemy(kind);
     group.position.set(x, 0, z);
     scene.add(group);
     const material = group.userData.skinMat;
-    enemies.push({ ...T, speed: T.speed * map.foe.speed, dmg: T.dmg * map.foe.dmg, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
+    enemies.push({ ...T, speed: T.speed * map.foe.speed * grow.speed, dmg: T.dmg * map.foe.dmg * grow.dmg, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
   }
 
   function removeEnemy(e) {
@@ -331,7 +359,7 @@ export function createGame(mount, cfg, ui) {
     if (P.hp > 0) return;
     P.hp = 0;
     dead = true;
-    ui.over({ sc: score, wave, lv: P.lv, kills, df: diff.n });
+    ui.over({ time, sc: score, wave, lv: P.lv, kills, df: diff.n });
   }
 
   function startWave() {
@@ -410,7 +438,7 @@ export function createGame(mount, cfg, ui) {
       hp: P.hp, max: P.max, xp: Math.min(1, P.xp / P.need), lv: P.lv, wave, sc: score,
       d: 1 - P.dash / 1.4, n: 1 - P.nova / hero.e.cd, q: 1 - P.q / hero.q.cd, u: P.ult, ch: charge,
       sh: P.shield, bs: P.boostSpeed, bp: P.boostPower, boss: boss ? boss.hp / boss.max : -1,
-      home: dist(P, HOME) < HOME.r, hz: hazard,
+      home: dist(P, HOME) < HOME.r, hz: hazard, aa: autoAttack, ak: !!keys.Space, tm: time,
     });
   }
 
@@ -459,7 +487,6 @@ export function createGame(mount, cfg, ui) {
     if (len > 1) { mx /= len; mz /= len; }
     if (len > 0.1) { P.dx = mx; P.dz = mz; }
     let speed = P.speed;
-    if (keys.ShiftLeft || keys.ShiftRight) speed *= 1.4;
     if (P.boostSpeed > 0) speed *= 1.35;
     if (hazard === 'ice') speed *= 0.55;
     const ease = 1 - Math.exp(-14 * dt);
@@ -478,15 +505,18 @@ export function createGame(mount, cfg, ui) {
 
     const aim = sticks.aim;
     const aiming = aim && Math.hypot(aim.x, aim.y) > 0.2;
-    const attacking = mouseDown || clicked || attackHeld || keys.KeyJ || aiming;
+    const manual = mouseDown || clicked || attackHeld || keys.Space || keys.KeyJ || aiming;
+    const attacking = manual || autoAttack;
     let want = null;
     if (aiming) {
       want = Math.atan2(aim.x, aim.y);
-    } else if ((mouseDown || clicked || charging) && !matchMedia('(pointer:coarse)').matches) {
+    } else if ((attacking || charging) && !matchMedia('(pointer:coarse)').matches) {
+      // Desktop: every attack goes where the cursor points
+      // (aimed by the player, never auto-locked to an enemy)
       ray.setFromCamera(mouse, camera);
       if (ray.ray.intersectPlane(ground, aimPoint)) want = Math.atan2(aimPoint.x - P.x, aimPoint.z - P.z);
     } else if (attacking) {
-      // Button / key attacks lock on to the closest enemy
+      // Touch only: with no aim stick, lock on to the closest enemy
       let best = 30;
       for (const e of enemies) {
         const d = dist(P, e);
@@ -644,6 +674,69 @@ export function createGame(mount, cfg, ui) {
   );
   scene.add(pillar);
 
+  // ---------------- Evolution ----------------
+  // Stages unlock at levels 4, 8 and 12: more shards, a crown, then giant halos
+  const evo = new THREE.Group();
+  model.add(evo);
+  const evoMats = [mat(skin.c1, 0.8), mat(skin.c2, 0.8)];
+  let evoStage = -1, evoOrbit = null, evoHalo = null;
+
+  function applyEvolution() {
+    const stage = P.lv >= 12 ? 3 : P.lv >= 8 ? 2 : P.lv >= 4 ? 1 : 0;
+    if (stage === evoStage) return;
+    const evolved = evoStage >= 0;
+    evoStage = stage;
+    [...evo.children].forEach((c) => { evo.remove(c); disposeScene(c); });
+    evoOrbit = new THREE.Group();
+    evoHalo = new THREE.Group();
+    evo.add(evoOrbit, evoHalo);
+    if (stage >= 1) {
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const shard = new THREE.Mesh(new THREE.OctahedronGeometry(0.2), evoMats[i % 2]);
+        shard.position.set(Math.cos(a) * 1.9, 1.5, Math.sin(a) * 1.9);
+        shard.scale.y = 1.8;
+        evoOrbit.add(shard);
+      }
+    }
+    if (stage >= 2) {
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.6, 5), evoMats[0]);
+        spike.position.set(Math.cos(a) * 0.36, 3.05, Math.sin(a) * 0.36);
+        evo.add(spike);
+      }
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.6, 0.04, 8, 48), evoMats[1]);
+      ring.position.y = 1;
+      ring.rotation.x = Math.PI / 2;
+      evoHalo.add(ring);
+    }
+    if (stage >= 3) {
+      for (const s of [-1, 1]) {
+        const wing = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.06, 8, 48, Math.PI), evoMats[s > 0 ? 0 : 1]);
+        wing.position.set(0, 2.2, -0.7);
+        wing.rotation.set(0, 0, s > 0 ? -0.4 : Math.PI + 0.4);
+        wing.rotation.z += s * 0.2;
+        evo.add(wing);
+      }
+    }
+    if (evolved) {
+      banner('EVOLVED', skin.c1 === 0 ? '#fff' : '#' + skin.c1.toString(16).padStart(6, '0'));
+      [5, 9, 13].forEach((r) => ringEffect(P.x, P.z, r, skin.c2));
+      particles.burst(P.x, 2.5, P.z, skin.c1, 70, 15, 1.5);
+      sound.level();
+    }
+  }
+
+  function evoUpdate(t) {
+    applyEvolution();
+    const size = 1 + Math.min(P.lv, 16) * 0.02;
+    model.userData.body.scale.setScalar(size);
+    evo.scale.setScalar(size);
+    if (evoOrbit) evoOrbit.rotation.y = t * 1.8;
+    if (evoHalo) evoHalo.rotation.y = -t * 1.2;
+  }
+
   // ---------------- Loop ----------------
   const clock = new THREE.Clock();
   let raf = 0;
@@ -663,8 +756,19 @@ export function createGame(mount, cfg, ui) {
 
     const moving = paused ? 0 : Math.min(1, Math.hypot(P.vx, P.vz) / P.speed);
     model.position.set(P.x, 0, P.z);
-    model.rotation.y = P.face;
-    animateHero(model, performance.now() / 1000, moving, P.swing > 0 || charging ? 0.6 : 0, P.stride);
+    // The body turns smoothly toward the aim; the feet step while it turns
+    const turnStep = wrapAngle(P.face - P.vis) * Math.min(1, dt * 18);
+    P.vis += turnStep;
+    if (!paused) P.stride += Math.abs(turnStep) * 2.2 * (1 - moving);
+    const turning = dt > 0 ? Math.min(1, Math.abs(turnStep) / dt / 5) : 0;
+    // Walking direction relative to the body (keeps the old value when standing still)
+    if (P.vx * P.vx + P.vz * P.vz > 1) {
+      const target = wrapAngle(Math.atan2(P.vx, P.vz) - P.vis);
+      P.rel += wrapAngle(target - P.rel) * Math.min(1, dt * 14);
+    }
+    model.rotation.y = P.vis;
+    evoUpdate(performance.now() / 1000);
+    animateHero(model, performance.now() / 1000, Math.max(moving, turning * 0.7), P.swing > 0 || charging ? 0.6 : 0, P.stride, P.rel);
     world.animate(performance.now() / 1000);
     particles.update(dt);
     weather.update(dt, performance.now() / 1000, P.x, P.z);
@@ -718,6 +822,8 @@ export function createGame(mount, cfg, ui) {
     api: {
       dash, nova, q: skill, ult: ultimate,
       attack: (on) => { attackHeld = !!on; },
+      auto: () => { autoAttack = !autoAttack; },
+      pause: togglePause,
       charge: (on) => { if (on) charging = true; else releaseHeavy(); },
     },
   };

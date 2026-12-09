@@ -6,13 +6,35 @@ import { createGame } from './game/Game.js';
 import { Preview } from './game/Preview.js';
 import { ArenaPreview } from './game/ArenaPreview.js';
 import { HEROES, MAPS, DIFFS } from './game/config.js';
+import { createSound } from './game/fx.js';
 
 // Default HUD values used before the game sends its first update
 const DEFAULT_HUD = {
   hp: 1, max: 1, xp: 0, lv: 1, wave: 1, sc: 0,
   d: 1, n: 1, q: 1, u: 0, ch: 0,
-  sh: 0, bs: 0, bp: 0, boss: -1, home: false, hz: '',
+  sh: 0, bs: 0, bp: 0, boss: -1, home: false, hz: '', aa: false, ak: false, tm: 0,
 };
+
+// Seconds -> mm:ss (or h:mm:ss after an hour)
+const formatTime = (s) => {
+  const t = Math.floor(s);
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return (h ? h + ':' : '') + pad(m) + ':' + pad(sec);
+};
+
+// Calm, slow menu music: no drums, just a pad, a soft bass and a bell arpeggio
+const MENU_TRACK = { beat: 0.3, hat: 16, third: 1.19, kick: false, notes: [65.41, 55, 43.65, 49] };
+
+const TIPS = [
+  'Hold SPACE or the left mouse button to attack toward the cursor.',
+  'Press T for non-stop attacks while you focus on dodging.',
+  'SHIFT or right click dashes: you cannot be hurt while dashing.',
+  'Your champion evolves at levels 4, 8 and 12.',
+  'Go home to heal. Monsters cannot enter the sanctuary.',
+  'The longer you survive, the stronger the small monsters get.',
+  'Each arena changes how monsters behave. Try them all.',
+];
 
 const BEST_KEY = 'sf3d_best';
 
@@ -136,12 +158,14 @@ function HeroInfo({ hero, touch }) {
 
       <ul className="abilities">
         <Ability keyName={touch ? 'RIGHT' : 'HOLD LMB'} name={hero.atk.name} desc="Basic attack" />
-        <Ability keyName={touch ? 'HEAVY' : 'RMB / F'} name={hero.heavy.name} desc="Charged heavy attack" />
+        <Ability keyName={touch ? 'HEAVY' : 'MMB / F'} name={hero.heavy.name} desc="Charged heavy attack" />
         <Ability keyName="Q" name={hero.q.name} desc={hero.q.desc} />
         <Ability keyName="E" name={hero.e.name} desc={hero.e.desc} />
         <Ability keyName="R" name={hero.r.name} desc={hero.r.desc} />
-        <Ability keyName="SPACE" name="Dash" />
-        <Ability keyName="SHIFT" name="Sprint" />
+        <Ability keyName="SPACE" name="Hold to attack" />
+        <Ability keyName="T" name="Auto attack" desc="Non-stop attacks toward the cursor" />
+        <Ability keyName="SHIFT / RMB" name="Dash" desc="Shift or right click" />
+        <Ability keyName="ESC" name="Pause" />
       </ul>
     </aside>
   );
@@ -152,6 +176,29 @@ function Menu({ cfg, pick, best, start }) {
   const map = MAPS[cfg.map];
   const touch = isTouch();
   const [view, setView] = useState('hero');
+  const [tip, setTip] = useState(0);
+  const sfx = useRef(null);
+  const blip = (freq) => sfx.current?.play(freq, 0.14, 'sine', 0.04);
+
+  // Menu music starts on the first click or key press (browsers block audio before that)
+  useEffect(() => {
+    const sound = createSound();
+    sfx.current = sound;
+    const begin = () => {
+      sound.music(MENU_TRACK);
+      window.removeEventListener('pointerdown', begin);
+      window.removeEventListener('keydown', begin);
+    };
+    window.addEventListener('pointerdown', begin);
+    window.addEventListener('keydown', begin);
+    const rotate = setInterval(() => setTip((t) => (t + 1) % TIPS.length), 5000);
+    return () => {
+      clearInterval(rotate);
+      window.removeEventListener('pointerdown', begin);
+      window.removeEventListener('keydown', begin);
+      sound.dispose();
+    };
+  }, []);
 
   // Keyboard navigation: arrows switch heroes, Enter starts the game
   useEffect(() => {
@@ -205,7 +252,7 @@ function Menu({ cfg, pick, best, start }) {
                 key={h.id}
                 className={'hero-card' + (cfg.hero === i ? ' on' : '')}
                 style={{ '--c': h.css }}
-                onClick={() => { pick('hero', i); setView('hero'); }}
+                onClick={() => { pick('hero', i); setView('hero'); blip(760 + i * 90); }}
                 aria-pressed={cfg.hero === i}
               >
                 <i />
@@ -222,7 +269,7 @@ function Menu({ cfg, pick, best, start }) {
               key={m.id}
               className={'map' + (cfg.map === i ? ' on' : '')}
               style={{ '--a': m.css[0], '--b': m.css[1] }}
-              onClick={() => { pick('map', i); setView('map'); }}
+              onClick={() => { pick('map', i); setView('map'); blip(480 + i * 70); }}
             >
               <b>{m.n}</b>
               <small>{m.d}</small>
@@ -241,6 +288,8 @@ function Menu({ cfg, pick, best, start }) {
           <button className="start" onClick={start}>ENTER ARENA</button>
         </aside>
       </main>
+
+      <div className="tip" key={tip}>TIP · {TIPS[tip]}</div>
     </div>
   );
 }
@@ -281,7 +330,7 @@ function GameOver({ result, best, retry, menu }) {
       <div className="stat">
         {result.df}<br />
         Score <b>{result.sc}</b> · Best <b>{best}</b><br />
-        Wave <b>{result.wave}</b> · Level <b>{result.lv}</b> · Kills <b>{result.kills}</b>
+        Time <b>{formatTime(result.time)}</b> · Wave <b>{result.wave}</b> · Level <b>{result.lv}</b> · Kills <b>{result.kills}</b>
       </div>
       <div className="opts">
         <button className="btn go" onClick={retry}>RETRY</button>
@@ -299,6 +348,7 @@ export default function App() {
   const [cfg, setCfg] = useState({ hero: 0, skin: 0, map: 0, dif: 0 });
   const [hud, setHud] = useState(DEFAULT_HUD);
   const [upgrades, setUpgrades] = useState(null);
+  const [paused, setPaused] = useState(false);
   const [result, setResult] = useState(null);
   const [banner, setBanner] = useState(null);
   const [flash, setFlash] = useState(0);
@@ -329,6 +379,7 @@ export default function App() {
       banner: setBanner,
       flash: setFlash,
       levelUp: setUpgrades,
+      pause: setPaused,
       over: (r) => {
         setResult(r);
         setBest((previous) => {
@@ -345,6 +396,7 @@ export default function App() {
       instance.dispose();
       game.current = null;
       setUpgrades(null);
+      setPaused(false);
       setBanner(null);
       setHud(DEFAULT_HUD);
     };
@@ -405,6 +457,7 @@ export default function App() {
               </div>
               <div className="right">
                 <div>WAVE <b>{hud.wave}</b> · SCORE <b>{hud.sc}</b></div>
+                <div>TIME <b>{formatTime(hud.tm)}</b></div>
                 <canvas ref={mini} className={'mini' + (bigMap ? ' big' : '')} width={256} height={256} />
                 {!touch && <small className="hint">M - MAP · N - SOUND</small>}
               </div>
@@ -419,12 +472,20 @@ export default function App() {
 
           {!touch && (
             <div className="skills" style={{ '--hc': hero.css }}>
-              <Skill keyName="SPC" name="DASH" value={hud.d} />
+              <Skill keyName="SPC" name="ATTACK" value={hud.ak ? 1 : 0} />
+              <Skill keyName="SHF" name="DASH" value={hud.d} />
               <Skill keyName="Q" name={hero.q.name} value={hud.q} />
               <Skill keyName="E" name={hero.e.name} value={hud.n} />
               <Skill keyName="R" name={hero.r.name} value={hud.u} ult />
             </div>
           )}
+          <button
+            className={'auto-btn' + (hud.aa ? ' on' : '')}
+            style={{ '--hc': hero.css }}
+            onClick={() => api()?.auto()}
+          >
+            AUTO ATTACK {hud.aa ? 'ON' : 'OFF'}{!touch && ' (T)'}
+          </button>
           {hud.ch > 0 && <div className="chg"><i style={{ width: hud.ch * 100 + '%' }} /></div>}
 
           {touch && (
@@ -442,6 +503,17 @@ export default function App() {
               >
                 HOLD: HEAVY
               </button>
+            </div>
+          )}
+
+          {paused && (
+            <div className="ov">
+              <h2>PAUSED</h2>
+              <p>Press ESC to resume</p>
+              <div className="opts">
+                <button className="btn go" onClick={() => api()?.pause()}>RESUME</button>
+                <button className="btn" onClick={() => setScreen('menu')}>MENU</button>
+              </div>
             </div>
           )}
 

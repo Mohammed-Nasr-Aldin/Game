@@ -14,7 +14,7 @@ export function createWeather(scene, map, count = 700, box = 90) {
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const points = new THREE.Points(geometry, new THREE.PointsMaterial({ color, size, transparent: true, opacity: 0.85, depthWrite: false }));
+    const points = new THREE.Points(geometry, new THREE.PointsMaterial({ color, size, transparent: true, opacity: 0.55, depthWrite: false }));
     points.frustumCulled = false;
     scene.add(points);
     return { geometry, pos, k };
