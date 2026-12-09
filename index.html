@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head><script>
+function showErr(m){var p=document.createElement('pre');p.style.cssText='position:fixed;left:0;right:0;top:0;max-height:70%;overflow:auto;z-index:99999;margin:0;padding:12px;background:#300;color:#fff;font-size:13px;white-space:pre-wrap';p.textContent=m;document.documentElement.appendChild(p)}
+addEventListener('error',function(e){showErr((e.error&&e.error.stack)||e.message||('Failed to load '+(e.target&&e.target.src)))},true);
+addEventListener('unhandledrejection',function(e){showErr(String(e.reason&&e.reason.stack||e.reason))});
+</script>
+    <meta charset="UTF-8" />
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <meta name="theme-color" content="#08090d" />
+
+    <meta
+      name="description"
+      content="An interactive gaming experience."
+    />
+
+    <title>GAME | Play Beyond</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="/Game/assets/index-DqzqQdc8.js"></script>
+    <link rel="stylesheet" crossorigin href="/Game/assets/index-ozJYMgd2.css">
+  </head>
+
+  <body>
+    <div id="root"></div>
+
+  </body>
+</html>
