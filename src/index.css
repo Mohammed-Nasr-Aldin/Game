@@ -273,3 +273,19 @@ button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 /* ===================== Menu tips ===================== */
 .tip{flex-shrink:0;text-align:center;font:600 14px 'Rajdhani';letter-spacing:.08em;opacity:.75;animation:tipIn 5s ease both}
 @keyframes tipIn{0%{opacity:0;transform:translateY(8px)}10%,85%{opacity:.75;transform:none}100%{opacity:0}}
+
+/* ===================== Co-op lobby ===================== */
+.coop{display:flex;flex-direction:column;gap:8px}
+.coop small{opacity:.7;font-size:13px;line-height:1.3}
+.coop-msg{color:#ff8aa8;opacity:1!important}
+.coop-btn{padding:9px 10px;cursor:pointer;color:#fff;border-radius:8px;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.05);font:700 11px 'Orbitron'}
+.coop-btn:hover:not(:disabled){background:var(--hc);color:#07070d}
+.coop-btn:disabled{opacity:.45;cursor:not-allowed}
+.join-row{display:flex;gap:8px}
+.join-row input{flex:1;min-width:0;padding:9px 10px;border-radius:8px;text-align:center;letter-spacing:.3em;text-transform:uppercase;color:#fff;background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.28);font:700 14px 'Orbitron';user-select:text;-webkit-user-select:text}
+.join-row input:focus{outline:none;border-color:var(--hc)}
+.room-code{font:700 12px 'Orbitron';letter-spacing:.2em;opacity:.8}
+.room-code b{display:block;margin-top:4px;font-size:26px;letter-spacing:.35em;color:var(--hc);text-shadow:0 0 14px var(--hc)}
+.room-state{font-size:14px;font-weight:700}
+.start:disabled{opacity:.5;cursor:not-allowed;transform:none;box-shadow:none}
+.partner{margin-top:8px;font:10px 'Orbitron';letter-spacing:1px;opacity:.9}

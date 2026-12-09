@@ -17,11 +17,29 @@ const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
+// Monster stats, shared by the host (real monsters) and the guest (copies)
+const ENEMY_TYPES = {
+  grunt: { hp: 34, speed: 5, r: 1.25, dmg: 9, color: 0x8a4bff, xp: 10 },
+  runner: { hp: 18, speed: 8, r: 0.8, dmg: 6, color: 0xff2ea6, xp: 12 },
+  gunner: { hp: 36, speed: 3.6, r: 0.9, dmg: 8, color: 0x27c8ff, xp: 18 },
+  boss: { hp: 900, speed: 3.4, r: 3, dmg: 22, color: 0xff2ea6, xp: 200 },
+};
+const KINDS = ['grunt', 'runner', 'gunner', 'boss'];
+const PICKUP_TYPES = ['hp', 'speed', 'power'];
+
 export function createGame(mount, cfg, ui) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const diff = DIFFS[cfg.dif];
   const skin = hero.skins[cfg.skin] || hero.skins[0];
+
+  // Co-op: the host simulates the monsters, the guest shows copies of them
+  const net = cfg.net || null;
+  const isHost = net?.role === 'host';
+  const isGuest = net?.role === 'guest';
+  const peerInfo = cfg.peer || null;
+  const peerHero = net && peerInfo ? HEROES[peerInfo.hero] : null;
+  const peerSkin = peerHero ? (peerHero.skins[peerInfo.skin] || peerHero.skins[0]) : null;
 
   // ---------------- Scene, camera, lights ----------------
   const scene = new THREE.Scene();
@@ -58,7 +76,7 @@ export function createGame(mount, cfg, ui) {
   const model = buildHero(hero, cfg.skin);
   scene.add(model);
   const P = {
-    x: HOME.x, z: HOME.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
+    self: true, x: HOME.x + (isHost ? -3 : isGuest ? 3 : 0), z: HOME.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
     dmg: 1, rate: 1, face: Math.PI, vis: Math.PI, rel: 0, xp: 0, need: 140, lv: 1,
     dash: 0, dashTime: 0, dx: 0, dz: -1, nova: 0, q: 0, ult: 0,
     shield: 0, boostSpeed: 0, boostPower: 0, fire: 0, hurt: 0,
@@ -71,15 +89,19 @@ export function createGame(mount, cfg, ui) {
   const effects = [];
   let wave = 0, score = 0, kills = 0, nextWave = 3, paused = false, dead = false;
   let pending = 0, levelDelay = 0, spawnTimer = 0, levelGlow = 0;
+  let inputLock = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
   let charging = false, charge = 0, time = 0, hudTimer = 0, bannerKey = 0, hazard = '';
 
   const banner = (t, c) => ui.banner({ t, c, k: ++bannerKey });
+  const bannerAll = (t, c) => { banner(t, c); net?.send({ t: 'b', x: t, c }); };
+  const locked = () => paused || inputLock || dead;
 
   // Shared geometry and materials for frequently spawned objects
   const sphere = new THREE.SphereGeometry(1, 10, 8);
   const gem = new THREE.OctahedronGeometry(0.5);
   const shotMat = new THREE.MeshBasicMaterial({ color: skin.c1 });
   const foeShotMat = new THREE.MeshBasicMaterial({ color: 0xc0506a });
+  const peerShotMat = new THREE.MeshBasicMaterial({ color: peerSkin ? peerSkin.c1 : 0xffffff });
   const pickMats = { hp: mat(0x3fbf7a, 0.6), speed: mat(0xd0a83a, 0.6), power: mat(0x8a5fd0, 0.6) };
 
   // ---------------- Input ----------------
@@ -157,7 +179,7 @@ export function createGame(mount, cfg, ui) {
     if (e.target?.closest?.('button')) return;
     e.preventDefault();
     setMouse(e);
-    if (paused || dead) return;
+    if (locked()) return;
     if (e.button === 0) { mouseDown = true; clicked = true; }
     if (e.button === 2) dash();            // right click = dash (same as Shift)
     if (e.button === 1) charging = true;   // middle click = heavy attack
@@ -166,17 +188,19 @@ export function createGame(mount, cfg, ui) {
     if (e.button === 0) mouseDown = false;
     if (e.button === 1) releaseHeavy();
   };
-  // ESC pauses and resumes (not while the upgrade screen is open)
+  // ESC pauses and resumes (not while the upgrade screen is open).
+  // In co-op the world cannot stop, so the player is locked and shielded instead.
   let manualPause = false;
   function togglePause() {
-    if (dead) return;
+    if (dead && !net) return;
     if (manualPause) {
       manualPause = false;
       paused = false;
+      inputLock = false;
       ui.pause?.(false);
-    } else if (!paused) {
+    } else if (!paused && !inputLock) {
       manualPause = true;
-      paused = true;
+      if (net) { inputLock = true; P.shield = Math.max(P.shield, 4); } else paused = true;
       onBlur();
       ui.pause?.(true);
     }
@@ -220,13 +244,19 @@ export function createGame(mount, cfg, ui) {
   // ---------------- Combat ----------------
   const power = () => P.dmg * (P.boostPower > 0 ? 1.6 : 1);
 
-  function shoot(angle, dmg, speed, life, size, pierce) {
-    const mesh = new THREE.Mesh(sphere, shotMat);
+  // fake = a visual copy of the partner's shot: it never hurts anything
+  function spawnShot(x, z, angle, dmg, speed, life, size, pierce, fake) {
+    const mesh = new THREE.Mesh(sphere, fake ? peerShotMat : shotMat);
     mesh.scale.setScalar(size);
-    mesh.position.set(P.x, 1.5, P.z);
+    mesh.position.set(x, 1.5, z);
     scene.add(mesh);
-    shots.push({ mesh, x: P.x, z: P.z, vx: Math.sin(angle) * speed, vz: Math.cos(angle) * speed,
-      dmg: dmg * power(), life, size, pierce, hit: new Set() });
+    shots.push({ mesh, x, z, vx: Math.sin(angle) * speed, vz: Math.cos(angle) * speed,
+      dmg, life, size, pierce, fake, hit: new Set() });
+  }
+
+  function shoot(angle, dmg, speed, life, size, pierce) {
+    spawnShot(P.x, P.z, angle, dmg * power(), speed, life, size, pierce, false);
+    net?.send({ t: 's', x: +P.x.toFixed(2), z: +P.z.toFixed(2), a: +angle.toFixed(3), sp: speed, li: life, sz: size });
   }
 
   function basicAttack() {
@@ -244,7 +274,7 @@ export function createGame(mount, cfg, ui) {
   }
 
   function releaseHeavy() {
-    if (charging && charge > 0.25 && !paused && !dead) {
+    if (charging && charge > 0.25 && !locked()) {
       shoot(P.face, hero.heavy.dmg * charge, 34, 1.2, 0.4 + charge * 0.8, hero.heavy.pierce);
     }
     charging = false;
@@ -261,7 +291,7 @@ export function createGame(mount, cfg, ui) {
   }
 
   function dash() {
-    if (paused || dead || P.dash > 0) return;
+    if (locked() || P.dash > 0) return;
     P.dash = 1.4;
     P.dashTime = 0.18;
   }
@@ -276,18 +306,18 @@ export function createGame(mount, cfg, ui) {
   });
 
   function nova() {
-    if (paused || dead || P.nova > 0) return;
+    if (locked() || P.nova > 0) return;
     P.nova = hero.e.cd;
     abilities.e();
   }
   function ultimate() {
-    if (paused || dead || P.ult < 1) return;
+    if (locked() || P.ult < 1) return;
     P.ult = 0;
     banner(hero.r.name.toUpperCase(), hero.css);
     abilities.r();
   }
   function skill() {
-    if (paused || dead || P.q > 0) return;
+    if (locked() || P.q > 0) return;
     P.q = hero.q.cd;
     abilities.q();
   }
@@ -298,22 +328,17 @@ export function createGame(mount, cfg, ui) {
   }
 
   // ---------------- Enemies ----------------
-  function spawnEnemy(kind) {
+  function spawnEnemy(kind, center = P) {
     let x, z, tries = 0;
     do {
       const a = Math.random() * Math.PI * 2;
       const d = 28 + Math.random() * 22;
-      x = clamp(P.x + Math.cos(a) * d, -ARENA + 3, ARENA - 3);
-      z = clamp(P.z + Math.sin(a) * d, -ARENA + 3, ARENA - 3);
+      x = clamp(center.x + Math.cos(a) * d, -ARENA + 3, ARENA - 3);
+      z = clamp(center.z + Math.sin(a) * d, -ARENA + 3, ARENA - 3);
     tries++;
     } while (tries < 30 && (Math.hypot(x - HOME.x, z - HOME.z) < HOME.r + 6 || world.blocked(x, z, 3)));
 
-    const T = {
-      grunt: { hp: 34, speed: 5, r: 1.25, dmg: 9, color: 0x8a4bff, xp: 10 },
-      runner: { hp: 18, speed: 8, r: 0.8, dmg: 6, color: 0xff2ea6, xp: 12 },
-      gunner: { hp: 36, speed: 3.6, r: 0.9, dmg: 8, color: 0x27c8ff, xp: 18 },
-      boss: { hp: 900, speed: 3.4, r: 3, dmg: 22, color: 0xff2ea6, xp: 200 },
-    }[kind];
+    const T = ENEMY_TYPES[kind];
     const minutes = time / 60;
     const grow = kind === 'boss' ? { hp: 1, dmg: 1, speed: 1 } : {
       hp: 1 + minutes * 0.14,
@@ -325,7 +350,7 @@ export function createGame(mount, cfg, ui) {
     group.position.set(x, 0, z);
     scene.add(group);
     const material = group.userData.skinMat;
-    enemies.push({ ...T, speed: T.speed * map.foe.speed * grow.speed, dmg: T.dmg * map.foe.dmg * grow.dmg, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
+    enemies.push({ ...T, id: ++enemyId, speed: T.speed * map.foe.speed * grow.speed, dmg: T.dmg * map.foe.dmg * grow.dmg, kind, hp, max: hp, x, z, group, material, hit: 0, cd: 1 + Math.random() * 2 });
   }
 
   function removeEnemy(e) {
@@ -336,12 +361,21 @@ export function createGame(mount, cfg, ui) {
 
   function damageEnemy(e, dmg) {
     if (e.hp <= 0) return;
+    if (isGuest) {
+      // The host owns the monsters: just report the hit
+      e.hit = 0.1;
+      sound.hit();
+      particles.burst(e.x, e.r + 0.8, e.z, skin.c1, 3, 7, 0.6);
+      net.send({ t: 'dmg', id: e.id, v: dmg });
+      return;
+    }
     e.hp -= dmg;
     e.hit = 0.1;
     sound.hit();
     particles.burst(e.x, e.r + 0.8, e.z, skin.c1, 3, 7, 0.6);
     if (e.hp > 0) return;
     kills++;
+    net?.send({ t: 'k', x: +e.x.toFixed(1), z: +e.z.toFixed(1), k: e.kind, xp: e.xp, c: e.color });
     score += Math.round(e.xp * diff.score);
     P.ult = Math.min(1, P.ult + (e.kind === 'boss' ? 1 : 0.04));
     gainXp(e.xp);
@@ -353,33 +387,66 @@ export function createGame(mount, cfg, ui) {
   }
 
   function hurt(dmg) {
-    if (dead || P.shield > 0 || P.dashTime > 0) return;
+    if (dead || finished || P.shield > 0 || P.dashTime > 0) return;
     P.hp -= dmg;
     if (P.hurt <= 0) { ui.flash(time); sound.hurt(); P.hurt = 0.5; }
     if (P.hp > 0) return;
     P.hp = 0;
+    if (!net) {
+      dead = true;
+      ui.over({ time, sc: score, wave, lv: P.lv, kills, df: diff.n });
+      return;
+    }
+    fall();
+  }
+
+  // Co-op: a fallen player becomes a spectator until the partner falls too
+  function fall() {
     dead = true;
-    ui.over({ time, sc: score, wave, lv: P.lv, kills, df: diff.n });
+    model.visible = false;
+    banner('YOU FELL', '#ff4fa3');
+    particles.burst(P.x, 2, P.z, skin.c1, 60, 12, 1.4);
+    ringEffect(P.x, P.z, 8, skin.c1);
+    sound.boom(true);
+    checkMatchEnd();
+  }
+
+  function checkMatchEnd() {
+    if (isHost && dead && (!remote || remote.dead)) finishMatch();
+  }
+
+  function finishMatch() {
+    if (finished) return;
+    finished = true;
+    const stats = { time, sc: score, wave, kills, df: diff.n };
+    net?.send({ t: 'over', s: stats });
+    ui.over({ ...stats, lv: P.lv });
+  }
+
+  // A random player to spawn monsters around
+  function randomTarget() {
+    const list = targets();
+    return list[Math.floor(Math.random() * list.length)] || P;
   }
 
   function startWave() {
     wave++;
-    banner('WAVE ' + wave, '#e0b040');
+    bannerAll('WAVE ' + wave, '#e0b040');
     const count = Math.min(6 + wave * 3, 40);
     for (let i = 0; i < count; i++) {
       const roll = Math.random();
-      spawnEnemy(wave > 2 && roll < 0.22 ? 'gunner' : wave > 1 && roll < 0.45 ? 'runner' : 'grunt');
+      spawnEnemy(wave > 2 && roll < 0.22 ? 'gunner' : wave > 1 && roll < 0.45 ? 'runner' : 'grunt', randomTarget());
     }
-    if (wave % 5 === 0) { spawnEnemy('boss'); banner('BOSS INCOMING', '#ff4fa3'); }
+    if (wave % 5 === 0) { spawnEnemy('boss', randomTarget()); bannerAll('BOSS INCOMING', '#ff4fa3'); }
   }
 
   // ---------------- Pickups and upgrades ----------------
   function dropPickup(x, z) {
-    const type = ['hp', 'speed', 'power'][Math.floor(Math.random() * 3)];
+    const type = PICKUP_TYPES[Math.floor(Math.random() * 3)];
     const mesh = new THREE.Mesh(gem, pickMats[type]);
     mesh.position.set(x, 1, z);
     scene.add(mesh);
-    pickups.push({ mesh, type, x, z, life: 15 });
+    pickups.push({ mesh, id: ++pickId, type, x, z, life: 15 });
   }
 
   const UPGRADES = [
@@ -420,14 +487,14 @@ export function createGame(mount, cfg, ui) {
   function openUpgrades() {
     const times = pending;
     pending = 0;
-    paused = true;
+    if (net) { inputLock = true; P.shield = Math.max(P.shield, 6); } else paused = true;
     onBlur();
     sendHud();
     const choices = [...UPGRADES].sort(() => Math.random() - 0.5).slice(0, 3);
     ui.levelUp(choices.map((u) => ({
       ...u,
       d: times > 1 ? u.d + ' (x' + times + ')' : u.d,
-      f: () => { for (let i = 0; i < times; i++) u.f(); paused = false; },
+      f: () => { for (let i = 0; i < times; i++) u.f(); paused = false; inputLock = false; },
     })));
   }
 
@@ -439,19 +506,24 @@ export function createGame(mount, cfg, ui) {
       d: 1 - P.dash / 1.4, n: 1 - P.nova / hero.e.cd, q: 1 - P.q / hero.q.cd, u: P.ult, ch: charge,
       sh: P.shield, bs: P.boostSpeed, bp: P.boostPower, boss: boss ? boss.hp / boss.max : -1,
       home: dist(P, HOME) < HOME.r, hz: hazard, aa: autoAttack, ak: !!keys.Space, tm: time,
+      pr: remote ? remote.hp / remote.max : -1, pl: remote ? remote.lv : 1, pd: remote ? remote.dead : false,
     });
   }
+
+  // The camera follows the partner while this player is down
+  const focus = () => (dead && remote && !remote.dead ? remote : P);
 
   function drawMinimap() {
     const c = ui.mini.current;
     if (!c) return;
     const g = c.getContext('2d');
+    const f = focus();
     const range = 80;
     const k = c.width / (range * 2);
     const dot = (o, r, color) => {
       g.fillStyle = color;
       g.beginPath();
-      g.arc((o.x - P.x + range) * k, (o.z - P.z + range) * k, r, 0, Math.PI * 2);
+      g.arc((o.x - f.x + range) * k, (o.z - f.z + range) * k, r, 0, Math.PI * 2);
       g.fill();
     };
     g.clearRect(0, 0, c.width, c.height);
@@ -459,30 +531,70 @@ export function createGame(mount, cfg, ui) {
     world.obstacles.forEach((o) => dot(o, o.r * k, '#5a6aa0'));
     dot(HOME, HOME.r * k, '#2dff8f');
     // Arrow pointing home when it is far away
-    const hd = dist(P, HOME);
-    if (hd > range) dot({ x: P.x + ((HOME.x - P.x) / hd) * 72, z: P.z + ((HOME.z - P.z) / hd) * 72 }, 7, '#2dff8f');
+    const hd = dist(f, HOME);
+    if (hd > range) dot({ x: f.x + ((HOME.x - f.x) / hd) * 72, z: f.z + ((HOME.z - f.z) / hd) * 72 }, 7, '#2dff8f');
     enemies.forEach((e) => dot(e, e.kind === 'boss' ? 7 : 3, '#ff5a6a'));
-    dot(P, 5, '#ffffff');
+    if (remote && !remote.dead) dot(remote, 5, '#' + remote.color.toString(16).padStart(6, '0'));
+    if (!dead) dot(P, 5, '#ffffff');
   }
 
-  // ---------------- Update ----------------
-  function update(dt) {
-    time += dt;
-    for (const k of ['dash', 'dashTime', 'nova', 'q', 'shield', 'boostSpeed', 'boostPower', 'fire', 'hurt']) {
-      P[k] = Math.max(0, P[k] - dt);
-    }
-    abilities.update(dt);
-    if (charging) charge = Math.min(1, charge + dt * 1.1);
+  // ---------------- Co-op state ----------------
+  let remote = null;
+  if (net && peerHero) {
+    const body = buildHero(peerHero, peerInfo.skin);
+    // A floating diamond marks the partner so they are easy to find
+    const mark = new THREE.Mesh(new THREE.OctahedronGeometry(0.4), mat(0xffffff, 1.2));
+    mark.position.y = 4.6;
+    body.add(mark);
+    scene.add(body);
+    const startX = HOME.x + (isHost ? 3 : -3);
+    remote = {
+      self: false, model: body, mark, color: peerSkin.c1,
+      x: startX, z: HOME.z, tx: startX, tz: HOME.z,
+      vis: Math.PI, tvis: Math.PI, rel: 0, trel: 0,
+      stride: 0, swing: 0, speedNow: 0,
+      hp: peerHero.hp, max: peerHero.hp, lv: 1, dead: false,
+    };
+  }
+  let remoteHurt = 0, hurtTimer = 0, netTimer = 0, snapTimer = 0, finished = false;
+  const proxyById = new Map();   // guest: monster copies by id
+  const foeMeshes = [];          // guest: monster projectiles
+  const pickMeshes = new Map();  // guest: pickups by id
 
-    const atHome = dist(P, HOME) < HOME.r;
+  // ---------------- Update ----------------
+  const isHome = (o) => dist(o, HOME) < HOME.r;
+
+  // Everyone the monsters can chase: this player and the partner, while alive
+  function targets() {
+    const list = [];
+    if (!dead) list.push(P);
+    if (remote && !remote.dead) list.push(remote);
+    return list;
+  }
+
+  function damagePlayer(target, amount) {
+    if (target.self) hurt(amount);
+    else remoteHurt += amount;   // sent to the partner in small batches
+  }
+
+  function applyPickup(type) {
+    if (type === 'hp') P.hp = Math.min(P.max, P.hp + 35);
+    if (type === 'speed') P.boostSpeed = 8;
+    if (type === 'power') P.boostPower = 8;
+  }
+
+  // Movement, aiming and attacking for the local player
+  function updatePlayer(dt) {
+    const atHome = isHome(P);
     hazard = world.hazards.some((h) => dist(P, h) < h.r) ? map.hazard : '';
     if (atHome) P.hp = Math.min(P.max, P.hp + 18 * dt);
     if (hazard === 'lava' || hazard === 'plasma') hurt(10 * diff.dmg * dt);
 
-    // Movement
-    let mx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-    let mz = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
-    if (sticks.move) { mx = sticks.move.x; mz = sticks.move.y; }
+    // While a menu is open (co-op) the player cannot move or attack
+    const frozen = inputLock;
+    let mx = frozen ? 0 : (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    let mz = frozen ? 0 : (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+    if (sticks.move && !frozen) { mx = sticks.move.x; mz = sticks.move.y; }
     const len = Math.hypot(mx, mz);
     if (len > 1) { mx /= len; mz /= len; }
     if (len > 0.1) { P.dx = mx; P.dz = mz; }
@@ -504,9 +616,9 @@ export function createGame(mount, cfg, ui) {
     P.swing = Math.max(0, P.swing - dt);
 
     const aim = sticks.aim;
-    const aiming = aim && Math.hypot(aim.x, aim.y) > 0.2;
-    const manual = mouseDown || clicked || attackHeld || keys.Space || keys.KeyJ || aiming;
-    const attacking = manual || autoAttack;
+    const aiming = !frozen && aim && Math.hypot(aim.x, aim.y) > 0.2;
+    const manual = !frozen && (mouseDown || clicked || attackHeld || keys.Space || keys.KeyJ || aiming);
+    const attacking = !frozen && (manual || autoAttack);
     let want = null;
     if (aiming) {
       want = Math.atan2(aim.x, aim.y);
@@ -529,8 +641,10 @@ export function createGame(mount, cfg, ui) {
       P.face += attacking || charging ? diffAngle : diffAngle * Math.min(1, dt * 16);
     }
     if (attacking && P.fire <= 0) { basicAttack(); clicked = false; }
+  }
 
-    // Player shots
+  // Shots fly the same way everywhere; only real shots can hit monsters
+  function updateShots(dt) {
     for (let i = shots.length - 1; i >= 0; i--) {
       const s = shots[i];
       s.x += s.vx * dt;
@@ -538,24 +652,39 @@ export function createGame(mount, cfg, ui) {
       s.life -= dt;
       s.mesh.position.set(s.x, 1.5, s.z);
       let gone = s.life <= 0 || world.blocked(s.x, s.z, 0.1);
-      particles.burst(s.x, 1.5, s.z, skin.c2, 1, 1, s.size * 2);
-      for (const e of [...enemies]) {
-        if (gone) break;
-        if (!s.hit.has(e) && dist(s, e) < e.r + s.size) {
-          s.hit.add(e);
-          damageEnemy(e, s.dmg);
-          if (s.pierce-- <= 0) gone = true;
+      if (!s.fake) {
+        particles.burst(s.x, 1.5, s.z, skin.c2, 1, 1, s.size * 2);
+        for (const e of [...enemies]) {
+          if (gone) break;
+          if (!s.hit.has(e) && dist(s, e) < e.r + s.size) {
+            s.hit.add(e);
+            damageEnemy(e, s.dmg);
+            if (s.pierce-- <= 0) gone = true;
+          }
         }
       }
       if (gone) { scene.remove(s.mesh); shots.splice(i, 1); }
     }
+  }
 
-    // Enemies
+  // The host runs the monsters, their shots, pickups and waves
+  function updateHost(dt) {
+    const list = targets();
+
     for (const e of enemies) {
-      const d = dist(e, P) || 0.001;
-      const dx = (P.x - e.x) / d, dz = (P.z - e.z) / d;
+      if (!list.length) break;
+      // Chase whoever is closest
+      let tgt = list[0];
+      let d = dist(e, tgt);
+      for (let i = 1; i < list.length; i++) {
+        const other = dist(e, list[i]);
+        if (other < d) { d = other; tgt = list[i]; }
+      }
+      d = d || 0.001;
+      const tHome = isHome(tgt);
+      const dx = (tgt.x - e.x) / d, dz = (tgt.z - e.z) / d;
       const stop = e.kind === 'gunner' ? 14 : e.r + 0.7;
-      if (d > stop && !(atHome && d < HOME.r + 4)) {
+      if (d > stop && !(tHome && d < HOME.r + 4)) {
         const pace = e.slow > 0 ? 0.4 : 1;
         // If a rock is straight ahead, steer around it
         let heading = Math.atan2(dx, dz);
@@ -586,9 +715,9 @@ export function createGame(mount, cfg, ui) {
       e.hit = Math.max(0, e.hit - dt);
       e.slow = Math.max(0, (e.slow || 0) - dt);
       e.group.userData.body.scale.setScalar(e.hit > 0 ? 1.14 : 1);
-      if (!atHome && d < e.r + 1) hurt(e.dmg * diff.dmg * dt * 1.6);
+      if (!tHome && d < e.r + 1) damagePlayer(tgt, e.dmg * diff.dmg * dt * 1.6);
       e.cd -= dt;
-      if ((e.kind === 'gunner' || e.kind === 'boss') && e.cd <= 0 && d < 30 && !atHome) {
+      if ((e.kind === 'gunner' || e.kind === 'boss') && e.cd <= 0 && d < 30 && !tHome) {
         e.cd = e.kind === 'boss' ? 1.4 : 2.4;
         const base = Math.atan2(dx, dz);
         const fan = e.kind === 'boss' ? [-0.5, -0.25, 0, 0.25, 0.5] : [0];
@@ -601,33 +730,141 @@ export function createGame(mount, cfg, ui) {
       }
     }
 
-    // Enemy shots
+    // Monster shots can hit either player
     for (let i = enemyShots.length - 1; i >= 0; i--) {
       const s = enemyShots[i];
       s.x += s.vx * dt;
       s.z += s.vz * dt;
       s.life -= dt;
       s.mesh.position.set(s.x, 1.3, s.z);
-      const hit = dist(s, P) < 1;
-      if (hit) hurt(s.dmg * diff.dmg);
+      let hit = false;
+      for (const t of list) {
+        if (dist(s, t) < 1) { damagePlayer(t, s.dmg * diff.dmg); hit = true; break; }
+      }
       if (hit || s.life <= 0 || dist(s, HOME) < HOME.r) { scene.remove(s.mesh); enemyShots.splice(i, 1); }
     }
 
-    // Pickups
+    // Pickups: whoever touches one first gets it
     for (let i = pickups.length - 1; i >= 0; i--) {
       const p = pickups[i];
       p.life -= dt;
       p.mesh.rotation.y += dt * 3;
-      const taken = dist(p, P) < 1.6;
-      if (taken) {
-        if (p.type === 'hp') P.hp = Math.min(P.max, P.hp + 35);
-        if (p.type === 'speed') P.boostSpeed = 8;
-        if (p.type === 'power') P.boostPower = 8;
+      let taken = false;
+      for (const t of list) {
+        if (dist(p, t) < 1.6) {
+          if (t.self) applyPickup(p.type);
+          else net?.send({ t: 'pick', type: p.type });
+          taken = true;
+          break;
+        }
       }
       if (taken || p.life <= 0) { scene.remove(p.mesh); pickups.splice(i, 1); }
     }
 
-    // Ring effects
+    // Roaming monsters: keep the area around every player busy
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnTimer = 0.35;
+      const crowd = list.length > 1 ? 1.5 : 1;
+      const target = Math.min(22 + wave * 3, 48) * crowd;
+      for (const t of list) {
+        if (isHome(t)) continue;
+        const close = enemies.filter((e) => dist(t, e) < 60).length;
+        for (let i = 0; i < Math.min(3, target - close); i++) {
+          const roll = Math.random();
+          spawnEnemy(wave > 2 && roll < 0.18 ? 'gunner' : roll < 0.45 ? 'runner' : 'grunt', t);
+        }
+      }
+    }
+    // Forget monsters that were left far behind everybody
+    for (const e of [...enemies]) {
+      if (e.kind !== 'boss' && list.every((t) => dist(t, e) > 110)) removeEnemy(e);
+    }
+
+    // Waves
+    if (list.length) {
+      nextWave -= dt;
+      if (nextWave <= 0) { startWave(); nextWave = 30; }
+    }
+  }
+
+  // ---------------- Guest: copies of the host's monsters ----------------
+  function createProxy(id, kind, x, z) {
+    const T = ENEMY_TYPES[kind];
+    const group = buildEnemy(kind);
+    group.position.set(x, 0, z);
+    scene.add(group);
+    const e = { ...T, id, kind, x, z, tx: x, tz: z, hp: 100, max: 100, group, material: group.userData.skinMat, hit: 0 };
+    enemies.push(e);
+    proxyById.set(id, e);
+    return e;
+  }
+
+  function applySnapshot(m) {
+    time = m.tm;
+    wave = m.w;
+    score = m.sc;
+    kills = m.k;
+
+    const seen = new Set();
+    for (const [id, kindIndex, x, z, ratio, hit] of m.e) {
+      const e = proxyById.get(id) || createProxy(id, KINDS[kindIndex], x, z);
+      e.tx = x;
+      e.tz = z;
+      e.hp = ratio * 100;
+      if (hit) e.hit = 0.1;
+      seen.add(id);
+    }
+    for (const [id, e] of proxyById) {
+      if (seen.has(id)) continue;
+      proxyById.delete(id);
+      removeEnemy(e);
+    }
+
+    // Monster projectiles
+    while (foeMeshes.length < m.es.length) {
+      const mesh = new THREE.Mesh(sphere, foeShotMat);
+      mesh.scale.setScalar(0.3);
+      scene.add(mesh);
+      foeMeshes.push(mesh);
+    }
+    while (foeMeshes.length > m.es.length) scene.remove(foeMeshes.pop());
+    m.es.forEach(([x, z], i) => foeMeshes[i].position.set(x, 1.3, z));
+
+    // Pickups
+    const present = new Set();
+    for (const [id, typeIndex, x, z] of m.pk) {
+      present.add(id);
+      if (!pickMeshes.has(id)) {
+        const mesh = new THREE.Mesh(gem, pickMats[PICKUP_TYPES[typeIndex]]);
+        mesh.position.set(x, 1, z);
+        scene.add(mesh);
+        pickMeshes.set(id, mesh);
+      }
+    }
+    for (const [id, mesh] of pickMeshes) {
+      if (present.has(id)) continue;
+      scene.remove(mesh);
+      pickMeshes.delete(id);
+    }
+  }
+
+  function updateProxies(dt) {
+    const k = Math.min(1, dt * 14);
+    for (const e of enemies) {
+      const ox = e.x, oz = e.z;
+      e.x += (e.tx - e.x) * k;
+      e.z += (e.tz - e.z) * k;
+      if (Math.hypot(e.x - ox, e.z - oz) > 0.003) e.group.rotation.y = Math.atan2(e.x - ox, e.z - oz);
+      e.group.position.set(e.x, 0, e.z);
+      e.group.userData.animate(time + e.id);
+      e.hit = Math.max(0, e.hit - dt);
+      e.group.userData.body.scale.setScalar(e.hit > 0 ? 1.14 : 1);
+    }
+    for (const mesh of pickMeshes.values()) mesh.rotation.y += dt * 3;
+  }
+
+  function updateEffects(dt) {
     for (let i = effects.length - 1; i >= 0; i--) {
       const f = effects[i];
       f.t += dt * 2.5;
@@ -640,31 +877,137 @@ export function createGame(mount, cfg, ui) {
         effects.splice(i, 1);
       }
     }
+  }
 
-    // Roaming monsters: keep the area around the player busy
-    spawnTimer -= dt;
-    if (spawnTimer <= 0 && !atHome) {
-      spawnTimer = 0.35;
-      const target = Math.min(22 + wave * 3, 48);
-      const close = enemies.filter((e) => dist(P, e) < 60).length;
-      for (let i = 0; i < Math.min(3, target - close); i++) {
-        const roll = Math.random();
-        spawnEnemy(wave > 2 && roll < 0.18 ? 'gunner' : roll < 0.45 ? 'runner' : 'grunt');
+  // ---------------- Network ----------------
+  function snapshot() {
+    return {
+      t: 'snap', tm: +time.toFixed(2), w: wave, sc: score, k: kills,
+      e: enemies.map((e) => [e.id, KINDS.indexOf(e.kind), +e.x.toFixed(1), +e.z.toFixed(1), +(e.hp / e.max).toFixed(2), e.hit > 0 ? 1 : 0]),
+      es: enemyShots.map((s) => [+s.x.toFixed(1), +s.z.toFixed(1)]),
+      pk: pickups.map((p) => [p.id, PICKUP_TYPES.indexOf(p.type), +p.x.toFixed(1), +p.z.toFixed(1)]),
+    };
+  }
+
+  function syncNet(dt) {
+    netTimer -= dt;
+    if (netTimer <= 0) {
+      netTimer = 0.05;
+      net.send({
+        t: 'p', x: +P.x.toFixed(2), z: +P.z.toFixed(2), v: +P.vis.toFixed(2), r: +P.rel.toFixed(2),
+        a: P.swing > 0 || charging ? 1 : 0, h: Math.ceil(P.hp), H: P.max, l: P.lv, d: dead ? 1 : 0,
+      });
+    }
+    if (!isHost) return;
+    snapTimer -= dt;
+    if (snapTimer <= 0) { snapTimer = 0.066; net.send(snapshot()); }
+    hurtTimer -= dt;
+    if (hurtTimer <= 0) {
+      hurtTimer = 0.1;
+      if (remoteHurt > 0) { net.send({ t: 'hurt', d: +remoteHurt.toFixed(2) }); remoteHurt = 0; }
+    }
+  }
+
+  function onNet(m) {
+    if (!m) return;
+    switch (m.t) {
+      case 'p': {
+        if (!remote) break;
+        remote.tx = m.x; remote.tz = m.z; remote.tvis = m.v; remote.trel = m.r;
+        remote.swing = m.a; remote.hp = m.h; remote.max = m.H; remote.lv = m.l;
+        if (m.d && !remote.dead) {
+          remote.dead = true;
+          banner('PARTNER FELL', '#ff4fa3');
+          particles.burst(remote.x, 2, remote.z, remote.color, 50, 12, 1.4);
+          checkMatchEnd();
+        }
+        break;
       }
+      case 's': spawnShot(m.x, m.z, m.a, 0, m.sp, m.li, m.sz, 0, true); break;
+      case 'dmg': {
+        if (!isHost) break;
+        const e = enemies.find((o) => o.id === m.id);
+        if (e) damageEnemy(e, m.v);
+        break;
+      }
+      case 'snap': if (isGuest) applySnapshot(m); break;
+      case 'k': {
+        if (!isGuest) break;
+        // Kills by either player give XP and ultimate charge to both
+        if (!dead) gainXp(m.xp);
+        P.ult = Math.min(1, P.ult + (m.k === 'boss' ? 1 : 0.04));
+        ringEffect(m.x, m.z, (ENEMY_TYPES[m.k]?.r || 1) * 2.5, m.c);
+        particles.burst(m.x, 1.5, m.z, m.c, m.k === 'boss' ? 90 : 18, 12, m.k === 'boss' ? 2 : 1);
+        sound.boom(m.k === 'boss');
+        break;
+      }
+      case 'hurt': hurt(m.d); break;
+      case 'pick': applyPickup(m.type); break;
+      case 'b': banner(m.x, m.c); break;
+      case 'over': {
+        if (finished) break;
+        finished = true;
+        ui.over({ ...m.s, lv: P.lv });
+        break;
+      }
+      default: break;
     }
-    // Forget monsters that were left far behind
-    for (const e of [...enemies]) {
-      if (e.kind !== 'boss' && dist(P, e) > 110) removeEnemy(e);
-    }
+  }
 
-    // Waves
-    nextWave -= dt;
-    if (nextWave <= 0) { startWave(); nextWave = 30; }
+  function onPartnerLeft() {
+    if (finished) return;
+    banner(isHost ? 'PARTNER LEFT' : 'HOST LEFT', '#ff4fa3');
+    if (remote) {
+      scene.remove(remote.model);
+      disposeScene(remote.model);
+      remote = null;
+    }
+    if (isGuest) {
+      finished = true;
+      ui.over({ time, sc: score, wave, lv: P.lv, kills, df: diff.n });
+    } else {
+      checkMatchEnd();
+    }
+  }
+
+  function update(dt) {
+    time += dt;
+    for (const k of ['dash', 'dashTime', 'nova', 'q', 'shield', 'boostSpeed', 'boostPower', 'fire', 'hurt']) {
+      P[k] = Math.max(0, P[k] - dt);
+    }
+    abilities.update(dt);
+    if (charging) charge = Math.min(1, charge + dt * 1.1);
+
+    if (!dead) updatePlayer(dt);
+    updateShots(dt);
+    if (isGuest) updateProxies(dt); else updateHost(dt);
+    updateEffects(dt);
+    if (net) syncNet(dt);
 
     if (pending > 0 && !dead) {
       levelDelay -= dt;
       if (levelDelay <= 0) openUpgrades();
     }
+  }
+
+  // The partner's body follows the last position that arrived, smoothed
+  function renderRemote(dt, t) {
+    if (!remote) return;
+    const k = Math.min(1, dt * 12);
+    const ox = remote.x, oz = remote.z;
+    remote.x += (remote.tx - remote.x) * k;
+    remote.z += (remote.tz - remote.z) * k;
+    const step = Math.hypot(remote.x - ox, remote.z - oz);
+    remote.stride += step * 1.15;
+    remote.speedNow += ((dt > 0 ? step / dt : 0) - remote.speedNow) * Math.min(1, dt * 10);
+    remote.vis += wrapAngle(remote.tvis - remote.vis) * Math.min(1, dt * 14);
+    remote.rel += wrapAngle(remote.trel - remote.rel) * Math.min(1, dt * 10);
+    remote.model.visible = !remote.dead;
+    remote.model.position.set(remote.x, 0, remote.z);
+    remote.model.rotation.y = remote.vis;
+    remote.mark.position.y = 4.6 + Math.sin(t * 3) * 0.2;
+    remote.mark.rotation.y = t * 2;
+    animateHero(remote.model, t, Math.min(1, remote.speedNow / peerHero.speed), remote.swing ? 0.6 : 0, remote.stride, remote.rel);
   }
 
   // Pillar of light shown while levelling up
@@ -752,7 +1095,7 @@ export function createGame(mount, cfg, ui) {
   function loop() {
     raf = requestAnimationFrame(loop);
     const dt = Math.min(clock.getDelta(), 0.05);
-    if (!paused && !dead) update(dt);
+    if (!paused && (!dead || net)) update(dt);
 
     const moving = paused ? 0 : Math.min(1, Math.hypot(P.vx, P.vz) / P.speed);
     model.position.set(P.x, 0, P.z);
@@ -767,12 +1110,15 @@ export function createGame(mount, cfg, ui) {
       P.rel += wrapAngle(target - P.rel) * Math.min(1, dt * 14);
     }
     model.rotation.y = P.vis;
+    model.visible = !dead;
     evoUpdate(performance.now() / 1000);
     animateHero(model, performance.now() / 1000, Math.max(moving, turning * 0.7), P.swing > 0 || charging ? 0.6 : 0, P.stride, P.rel);
+    renderRemote(dt, performance.now() / 1000);
     world.animate(performance.now() / 1000);
+    const f = focus();
     particles.update(dt);
-    weather.update(dt, performance.now() / 1000, P.x, P.z);
-    lamp.position.set(P.x, 10, P.z + 3);
+    weather.update(dt, performance.now() / 1000, f.x, f.z);
+    lamp.position.set(f.x, 10, f.z + 3);
     levelGlow = Math.max(0, levelGlow - (paused ? 0 : dt));
     pillar.position.set(P.x, 9, P.z);
     pillar.material.opacity = Math.min(0.45, levelGlow * 0.6);
@@ -780,19 +1126,23 @@ export function createGame(mount, cfg, ui) {
     pillar.visible = levelGlow > 0;
     trail.update(paused ? 0 : dt, P.x, P.z);
     const zoom = 1 - Math.sin((Math.min(levelGlow, 1.2) / 1.2) * Math.PI) * 0.12;
-    camera.position.set(P.x, 27 * zoom, P.z + 20 * zoom);
-    camera.lookAt(P.x, 0, P.z);
+    camera.position.set(f.x, 27 * zoom, f.z + 20 * zoom);
+    camera.lookAt(f.x, 0, f.z);
     composer.render();
 
     hudTimer -= dt;
-    if (hudTimer <= 0 && !dead) { hudTimer = 0.08; sendHud(); drawMinimap(); }
+    if (hudTimer <= 0 && (!dead || net)) { hudTimer = 0.08; sendHud(); drawMinimap(); }
   }
-  banner('LEAVE HOME TO FIGHT', hero.css);
+  const unlisten = net ? net.listen(onNet) : null;
+  const unclose = net ? net.onClose(onPartnerLeft) : null;
+  banner(net ? 'FIGHT TOGETHER' : 'LEAVE HOME TO FIGHT', hero.css);
   loop();
 
   // ---------------- Cleanup ----------------
   function dispose() {
     cancelAnimationFrame(raf);
+    unlisten?.();
+    unclose?.();
     window.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('contextmenu', noMenu);
     window.removeEventListener('pointermove', onPointerMove);
@@ -812,7 +1162,7 @@ export function createGame(mount, cfg, ui) {
     bloom.dispose();
     composer.dispose();
     disposeScene(scene);
-    [sphere, gem, shotMat, foeShotMat, ...Object.values(pickMats)].forEach((o) => o.dispose());
+    [sphere, gem, shotMat, peerShotMat, foeShotMat, ...Object.values(pickMats)].forEach((o) => o.dispose());
     renderer.dispose();
     canvas.remove();
   }

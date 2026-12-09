@@ -7,12 +7,15 @@ import { Preview } from './game/Preview.js';
 import { ArenaPreview } from './game/ArenaPreview.js';
 import { HEROES, MAPS, DIFFS } from './game/config.js';
 import { createSound } from './game/fx.js';
+import { hostRoom, joinRoom } from './game/net.js';
+
+const cfg0 = () => ({ hero: 0, skin: 0, map: 0, dif: 0 });
 
 // Default HUD values used before the game sends its first update
 const DEFAULT_HUD = {
   hp: 1, max: 1, xp: 0, lv: 1, wave: 1, sc: 0,
   d: 1, n: 1, q: 1, u: 0, ch: 0,
-  sh: 0, bs: 0, bp: 0, boss: -1, home: false, hz: '', aa: false, ak: false, tm: 0,
+  sh: 0, bs: 0, bp: 0, boss: -1, home: false, hz: '', aa: false, ak: false, tm: 0, pr: -1, pl: 1, pd: false,
 };
 
 // Seconds -> mm:ss (or h:mm:ss after an hour)
@@ -34,6 +37,7 @@ const TIPS = [
   'Go home to heal. Monsters cannot enter the sanctuary.',
   'The longer you survive, the stronger the small monsters get.',
   'Each arena changes how monsters behave. Try them all.',
+  'Co-op: create a room, send the code to a friend, and fight side by side.',
 ];
 
 const BEST_KEY = 'sf3d_best';
@@ -171,12 +175,14 @@ function HeroInfo({ hero, touch }) {
   );
 }
 
-function Menu({ cfg, pick, best, start }) {
+function Menu({ cfg, pick, best, start, lobby }) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const touch = isTouch();
   const [view, setView] = useState('hero');
   const [tip, setTip] = useState(0);
+  const [code, setCode] = useState('');
+  const guest = lobby.link?.role === 'guest';
   const sfx = useRef(null);
   const blip = (freq) => sfx.current?.play(freq, 0.14, 'sine', 0.04);
 
@@ -203,6 +209,7 @@ function Menu({ cfg, pick, best, start }) {
   // Keyboard navigation: arrows switch heroes, Enter starts the game
   useEffect(() => {
     const onKey = (e) => {
+      if (e.target.tagName === 'INPUT') return;   // typing a room code
       const count = HEROES.length;
       if (e.key === 'ArrowRight') pick('hero', (cfg.hero + 1) % count);
       if (e.key === 'ArrowLeft') pick('hero', (cfg.hero + count - 1) % count);
@@ -285,7 +292,42 @@ function Menu({ cfg, pick, best, start }) {
             ))}
           </div>
 
-          <button className="start" onClick={start}>ENTER ARENA</button>
+          <div className="lbl">CO-OP ONLINE</div>
+          <div className="coop">
+            {!lobby.link && (
+              <>
+                <button className="coop-btn" disabled={lobby.busy} onClick={lobby.create}>CREATE ROOM</button>
+                <div className="join-row">
+                  <input
+                    value={code}
+                    maxLength={5}
+                    placeholder="CODE"
+                    onChange={(e) => setCode(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && code.length === 5) lobby.join(code); }}
+                  />
+                  <button className="coop-btn" disabled={lobby.busy || code.length < 5} onClick={() => lobby.join(code)}>JOIN</button>
+                </div>
+              </>
+            )}
+            {lobby.link && (
+              <>
+                <div className="room-code">ROOM <b>{lobby.link.code}</b></div>
+                <div className="room-state">
+                  {lobby.peer
+                    ? 'Partner ready: ' + HEROES[lobby.peer.hero].n
+                    : guest ? 'Connected' : 'Waiting for your friend...'}
+                </div>
+                {guest && <small>The host picks the arena and difficulty.</small>}
+                <button className="coop-btn" onClick={lobby.leave}>LEAVE ROOM</button>
+              </>
+            )}
+            {lobby.busy && <small>Connecting...</small>}
+            {lobby.msg && <small className="coop-msg">{lobby.msg}</small>}
+          </div>
+
+          <button className="start" disabled={guest} onClick={start}>
+            {guest ? 'WAITING FOR HOST...' : lobby.link && lobby.peer ? 'START CO-OP' : 'ENTER ARENA'}
+          </button>
         </aside>
       </main>
 
@@ -323,7 +365,7 @@ function StatusTags({ hud }) {
   );
 }
 
-function GameOver({ result, best, retry, menu }) {
+function GameOver({ result, best, retry, menu, waiting }) {
   return (
     <div className="ov">
       <h2>THE ARENA HAS FALLEN</h2>
@@ -332,9 +374,10 @@ function GameOver({ result, best, retry, menu }) {
         Score <b>{result.sc}</b> · Best <b>{best}</b><br />
         Time <b>{formatTime(result.time)}</b> · Wave <b>{result.wave}</b> · Level <b>{result.lv}</b> · Kills <b>{result.kills}</b>
       </div>
+      {waiting && <p>The host can start another match.</p>}
       <div className="opts">
-        <button className="btn go" onClick={retry}>RETRY</button>
-        <button className="btn" onClick={menu}>MENU</button>
+        {!waiting && <button className="btn go" onClick={retry}>RETRY</button>}
+        <button className="btn" onClick={menu}>{waiting ? 'BACK TO LOBBY' : 'MENU'}</button>
       </div>
     </div>
   );
@@ -345,7 +388,7 @@ function GameOver({ result, best, retry, menu }) {
 // ---------------------------------------------------------------------
 export default function App() {
   const [screen, setScreen] = useState('menu');
-  const [cfg, setCfg] = useState({ hero: 0, skin: 0, map: 0, dif: 0 });
+  const [cfg, setCfg] = useState(cfg0);
   const [hud, setHud] = useState(DEFAULT_HUD);
   const [upgrades, setUpgrades] = useState(null);
   const [paused, setPaused] = useState(false);
@@ -354,6 +397,16 @@ export default function App() {
   const [flash, setFlash] = useState(0);
   const [bigMap, setBigMap] = useState(false);
   const [best, setBest] = useState(readBest);
+
+  // Co-op room: the link to the friend, their champion, and lobby messages
+  const [link, setLink] = useState(null);
+  const [peer, setPeer] = useState(null);
+  const [lobbyMsg, setLobbyMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const linkRef = useRef(null);
+  const peerRef = useRef(null);
+  const cfgRef = useRef(cfg0());
+  const screenRef = useRef('menu');
 
   const mount = useRef(null);
   const mini = useRef(null);
@@ -366,12 +419,70 @@ export default function App() {
 
   const touch = isTouch();
   const hero = HEROES[cfg.hero];
+  linkRef.current = link;
+  peerRef.current = peer;
+  cfgRef.current = cfg;
+  screenRef.current = screen;
 
-  // Create the game when entering the play screen, dispose it when leaving
+  // Talk to the friend while in the lobby (the game takes over once it starts)
+  useEffect(() => {
+    if (!link) return undefined;
+    const sendSelection = () => link.send({ t: 'sel', hero: cfgRef.current.hero, skin: cfgRef.current.skin });
+    sendSelection();
+    const off = link.listen((m) => {
+      if (m.t === 'sel') {
+        const first = !peerRef.current;
+        setPeer({ hero: m.hero, skin: m.skin });
+        if (first) sendSelection();   // answer once so both sides know each other
+      }
+      if (m.t === 'start' && screenRef.current !== 'play') {
+        setCfg((c) => ({ ...c, map: m.map, dif: m.dif }));
+        setScreen('play');
+      }
+    });
+    const offClose = link.onClose(() => {
+      setPeer(null);
+      setLobbyMsg(link.role === 'guest' ? 'The host closed the room.' : 'Your friend left the room.');
+      if (link.role === 'guest') setLink(null);
+    });
+    return () => { off(); offClose(); };
+  }, [link]);
+
+  // Tell the friend when this player changes champion or skin
+  useEffect(() => {
+    if (link?.open) link.send({ t: 'sel', hero: cfg.hero, skin: cfg.skin });
+  }, [cfg.hero, cfg.skin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openRoom = async (action) => {
+    setBusy(true);
+    setLobbyMsg('');
+    try {
+      const next = await action();
+      setPeer(null);
+      setLink(next);
+    } catch (error) {
+      setLobbyMsg(error.message);
+    }
+    setBusy(false);
+  };
+  const lobby = {
+    link, peer, busy, msg: lobbyMsg,
+    create: () => openRoom(() => hostRoom()),
+    join: (code) => openRoom(() => joinRoom(code)),
+    leave: () => { link?.close(); setLink(null); setPeer(null); setLobbyMsg(''); },
+  };
+
+  // Create when entering the play screen, dispose it when leaving
   useEffect(() => {
     if (screen !== 'play') return undefined;
 
-    const instance = createGame(mount.current, cfg, {
+    // Co-op only when a friend is really connected
+    const coop = !!(linkRef.current && peerRef.current && linkRef.current.open);
+    const instance = createGame(mount.current, {
+      ...cfg,
+      net: coop ? linkRef.current : null,
+      peer: coop ? peerRef.current : null,
+    }, {
       mini,
       jm: [moveBase.current, moveKnob.current],
       ja: [aimBase.current, aimKnob.current],
@@ -424,15 +535,19 @@ export default function App() {
   }, []);
 
   const pick = (key, value) => setCfg((c) => ({ ...c, [key]: value }));
-  const play = () => setScreen('play');
+  const play = () => {
+    // The host tells the friend to start with the same arena and difficulty
+    if (link?.role === 'host' && link.open && peer) link.send({ t: 'start', map: cfg.map, dif: cfg.dif });
+    setScreen('play');
+  };
   const api = () => game.current?.api;
 
   return (
     <>
-      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} />}
+      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} lobby={lobby} />}
 
       {screen === 'over' && result && (
-        <GameOver result={result} best={best} retry={play} menu={() => setScreen('menu')} />
+        <GameOver result={result} best={best} retry={play} menu={() => setScreen('menu')} waiting={link?.role === 'guest' && !!peer} />
       )}
 
       {screen === 'play' && (
@@ -454,6 +569,12 @@ export default function App() {
                 <div className="bar hp"><i style={{ width: (hud.hp / hud.max) * 100 + '%' }} /></div>
                 <div className="bar xp"><i style={{ width: hud.xp * 100 + '%' }} /></div>
                 <StatusTags hud={hud} />
+                {hud.pr >= 0 && peer && (
+                  <div className="partner">
+                    <div>{HEROES[peer.hero].n} · LV {hud.pl}{hud.pd ? ' · DOWN' : ''}</div>
+                    <div className="bar hp"><i style={{ width: Math.max(0, hud.pr) * 100 + '%' }} /></div>
+                  </div>
+                )}
               </div>
               <div className="right">
                 <div>WAVE <b>{hud.wave}</b> · SCORE <b>{hud.sc}</b></div>
