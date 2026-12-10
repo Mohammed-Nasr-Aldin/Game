@@ -313,10 +313,11 @@ function Menu({ cfg, pick, best, start, lobby, name, setName, live, back }) {
 
           <div className="lbl">GAME MODE</div>
           <div className="dif">
-            <button className={cfg.mode === 'coop' ? 'on' : ''} disabled={guest} onClick={() => pickRoom('mode', 'coop')}>CO-OP</button>
-            <button className={cfg.mode === 'versus' ? 'on' : ''} disabled={guest} onClick={() => pickRoom('mode', 'versus')}>VERSUS</button>
+            <button className={cfg.mode === 'coop' ? 'on' : ''} disabled={guest || !!lobby.link} onClick={() => pickRoom('mode', 'coop')}>CO-OP</button>
+            <button className={cfg.mode === 'versus' ? 'on' : ''} disabled={guest || !!lobby.link} onClick={() => pickRoom('mode', 'versus')}>VERSUS</button>
           </div>
           <small className="mode-note">
+            {lobby.link ? 'The mode is locked while a room exists. Leave the room to change it. ' : ''}
             {cfg.mode === 'versus'
               ? 'Each player has their own house. Monsters attack everyone. Most player kills wins.'
               : 'Fight the monsters together.'}
