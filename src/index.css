@@ -328,3 +328,16 @@ button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 .spec button.on { border-color: #27c8ff; box-shadow: 0 0 12px #27c8ff; }
 .spec button:disabled { opacity: .4; cursor: not-allowed; }
 .spec i { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+
+.mode-note { display: block; opacity: .7; font-size: 11px; margin: 4px 0 8px; line-height: 1.4; }
+.start.alt { background: transparent; border: 1px solid var(--hc, #27c8ff); margin-top: 8px; }
+.results { border-collapse: collapse; margin: 12px 0; min-width: min(560px, 92vw); font-size: 13px; }
+.results th { letter-spacing: .15em; font-size: 10px; opacity: .7; padding: 6px 12px; text-align: left; }
+.results td { padding: 8px 12px; border-top: 1px solid rgba(255,255,255,.12); }
+.results tr.me td { background: rgba(39,200,255,.12); }
+.mvp { padding: 3px 10px; border-radius: 999px; background: #ffd24a; color: #111; font-weight: 800; letter-spacing: .15em; font-size: 11px; }
+.vs-score { margin-top: 4px; letter-spacing: .1em; }
+.room-line { margin: 8px 0; letter-spacing: .25em; color: #ffd24a; }
+.room-line b { color: #fff; font-size: 20px; }
+.btn.red { border-color: #ff4a5a; color: #ff4a5a; }
+.btn.red:hover { background: #ff4a5a; color: #07070d; }

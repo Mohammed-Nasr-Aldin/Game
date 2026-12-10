@@ -95,4 +95,7 @@ export const HOMES = [
   { x: 0, z: -262, r: 11, dir: -1 },
 ];
 export const HOME = HOMES[0];
+
+// Player versus player: shots and abilities deal only this share of their damage to other players
+export const PVP_SCALE = 0.25;
 export const PLAYER_RADIUS = 1.05;

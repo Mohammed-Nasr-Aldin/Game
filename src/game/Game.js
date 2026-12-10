@@ -2,7 +2,7 @@
 //  Game.js - main loop: input, combat, enemies, waves, pickups, HUD
 // =====================================================================
 import * as THREE from 'three';
-import { HEROES, MAPS, DIFFS, ARENA, HOMES, PLAYER_RADIUS } from './config.js';
+import { HEROES, MAPS, DIFFS, ARENA, HOMES, PLAYER_RADIUS, PVP_SCALE } from './config.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -34,13 +34,18 @@ export function createGame(mount, cfg, ui) {
   const skin = hero.skins[cfg.skin] || hero.skins[0];
 
   // Co-op: the host simulates the monsters, the guest shows copies of them
-  const net = cfg.net || null;
-  const isHost = net?.role === 'host';
-  const isGuest = net?.role === 'guest';
-  const peerInfo = cfg.peer || null;
-  const peerHero = net && peerInfo ? HEROES[peerInfo.hero] : null;
-  const myHome = HOMES[0];
-  const peerSkin = peerHero ? (peerHero.skins[peerInfo.skin] || peerHero.skins[0]) : null;
+  // These can change while the game runs: a friend may join a game that was started alone
+  let net = cfg.net || null;
+  let isHost = net?.role === 'host';
+  let isGuest = net?.role === 'guest';
+  let peerInfo = cfg.peer || null;
+  let peerHero = net && peerInfo ? HEROES[peerInfo.hero] : null;
+  const versus = cfg.mode === 'versus';
+  const limit = (cfg.limit || 0) * 60;   // match length in seconds (0 = open ended)
+  let roomCode = cfg.code || '';
+  // In versus every player has a house of their own
+  const myHome = HOMES[versus && isGuest ? 1 : 0];
+  let peerSkin = peerHero ? (peerHero.skins[peerInfo.skin] || peerHero.skins[0]) : null;
 
   // ---------------- Scene, camera, lights ----------------
   const scene = new THREE.Scene();
@@ -69,11 +74,13 @@ export function createGame(mount, cfg, ui) {
   const lamp = new THREE.PointLight(new THREE.Color(skin.c1).lerp(new THREE.Color(0xffffff), 0.15), 140, 24, 1.8);
   scene.add(lamp);
 
-  const world = buildWorld(scene, map, 1);
+  const world = buildWorld(scene, map, versus ? 2 : 1);
   // Places monsters cannot enter: the houses and the green upgrade shrines
   const safeZones = [...world.homes, ...world.shrines];
   const zoneAt = (o) => safeZones.find((z) => dist(o, z) < z.r);
   const shrineAt = (o) => world.shrines.find((z) => dist(o, z) < z.r);
+  // The shop opens in a green shrine and also inside your own house
+  const shopAt = (o) => shrineAt(o) || (dist(o, myHome) < myHome.r ? myHome : null);
   const weather = createWeather(scene, map);
   sound.music(map.music);
 
@@ -88,7 +95,7 @@ export function createGame(mount, cfg, ui) {
   const P = {
     self: true, x: myHome.x + (isHost ? -3 : isGuest ? 3 : 0), z: myHome.z, hp: hero.hp, max: hero.hp, speed: hero.speed,
     dmg: 1, rate: 1, face: Math.PI, vis: Math.PI, rel: 0, lv: 1,
-    coins: 0, mk: 0, armor: 0, regen: 0, vamp: 0, cdr: 0, fortune: 1, reach: 1, dcd: 1.4,
+    pk: 0, deaths: 0, coins: 0, mk: 0, armor: 0, regen: 0, vamp: 0, cdr: 0, fortune: 1, reach: 1, dcd: 1.4,
     dash: 0, dashTime: 0, dx: 0, dz: -1, nova: 0, q: 0, ult: 0,
     shield: 0, boostSpeed: 0, boostPower: 0, fire: 0, hurt: 0,
     vx: 0, vz: 0, stride: 0, swing: 0, combo: 0,
@@ -100,14 +107,14 @@ export function createGame(mount, cfg, ui) {
   const effects = [];
   let wave = 0, score = 0, kills = 0, nextWave = 3, paused = false, dead = false;
   let spawnTimer = 0, levelGlow = 0;
-  let inputLock = false, mapOpen = false, respawn = 0, spectateIdx = 0, ghostShown = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
+  let away = false, userMuted = false, pvpOut = 0, lastPvp = -99, inputLock = false, mapOpen = false, respawn = 0, spectateIdx = 0, ghostShown = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
   let charging = false, charge = 0, time = 0, hudTimer = 0, bannerKey = 0, hazard = '';
 
   const banner = (t, c) => ui.banner({ t, c, k: ++bannerKey });
   const bannerAll = (t, c) => { banner(t, c); net?.send({ t: 'b', x: t, c }); };
   const locked = () => paused || inputLock || dead;
   // Hidden = invisible to monsters and shown quarter-transparent to everyone (menu or map open)
-  const ghost = () => manualPause || mapOpen;
+  const ghost = () => manualPause || mapOpen || away;
 
   // Shared geometry and materials for frequently spawned objects
   const sphere = new THREE.SphereGeometry(1, 10, 8);
@@ -205,6 +212,7 @@ export function createGame(mount, cfg, ui) {
   // In co-op the world cannot stop, so the player is locked and hidden instead.
   let manualPause = false;
   function togglePause() {
+    if (away) return;
     if (mapOpen) { toggleMap(); return; }
     if (dead && !net) return;
     if (manualPause) {
@@ -222,16 +230,17 @@ export function createGame(mount, cfg, ui) {
 
   // M opens the full map. The player is hidden and locked while it is open.
   function toggleMap() {
-    if (dead || manualPause) return;
+    if (away || dead || manualPause) return;
     mapOpen = !mapOpen;
     inputLock = mapOpen;
     onBlur();
   }
 
   const onKeyDown = (e) => {
+    if (away) return;   // the lobby is open on top of the running game
     keys[e.code] = true;
     if (e.ctrlKey || e.altKey) e.preventDefault();
-    if (e.code === 'KeyN' && !e.repeat) sound.toggle();
+    if (e.code === 'KeyN' && !e.repeat) { userMuted = !userMuted; sound.setMuted(userMuted); }
     if (e.code === 'Space') e.preventDefault();
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) dash();
     if (e.repeat) return;
@@ -320,9 +329,24 @@ export function createGame(mount, cfg, ui) {
     P.dashTime = 0.18;
   }
   // Q, E and R are different for every champion (see abilities.js)
+  // Abilities hit monsters, and in versus also the other player
+  const remoteFoe = { pvp: true, x: 0, z: 0, r: PLAYER_RADIUS, hp: 1, max: 1, id: -1, kind: 'player', hit: 0 };
+  const abilityFoes = [];
+  const pvpOk = () => versus && remote && !remote.dead && !remote.ghost && !zoneAt(remote);
+  function refreshFoes() {
+    abilityFoes.length = 0;
+    abilityFoes.push(...enemies);
+    if (pvpOk()) { remoteFoe.x = remote.x; remoteFoe.z = remote.z; abilityFoes.push(remoteFoe); }
+  }
+  // Damage to the other player is collected here and sent a few times per second
+  function hitPlayer(amount) {
+    pvpOut += amount * PVP_SCALE;
+    sound.hit();
+    particles.burst(remote.x, 2, remote.z, skin.c1, 4, 8, 0.7);
+  }
   const abilities = createAbilities({
-    scene, P, enemies, world, particles, sound, skin, hero, model,
-    damage: (e, amount) => damageEnemy(e, amount),
+    scene, P, enemies: abilityFoes, world, particles, sound, skin, hero, model,
+    damage: (e, amount) => (e.pvp ? hitPlayer(amount) : damageEnemy(e, amount)),
     power: () => power(),
     ring: (x, z, radius, color) => ringEffect(x, z, radius, color),
     shoot: (...args) => shoot(...args),
@@ -331,17 +355,20 @@ export function createGame(mount, cfg, ui) {
 
   function nova() {
     if (locked() || P.nova > 0) return;
+    refreshFoes();
     P.nova = hero.e.cd * (1 - P.cdr);
     abilities.e();
   }
   function ultimate() {
     if (locked() || P.ult < 1) return;
+    refreshFoes();
     P.ult = 0;
     banner(hero.r.name.toUpperCase(), hero.css);
     abilities.r();
   }
   function skill() {
     if (locked() || P.q > 0) return;
+    refreshFoes();
     P.q = hero.q.cd * (1 - P.cdr);
     abilities.q();
   }
@@ -407,7 +434,7 @@ export function createGame(mount, cfg, ui) {
     score += Math.round(e.xp * diff.score);
     const bump = e.kind === 'boss' ? 1 : 0.04;
     if (fromRemote) {
-      gainCoins(Math.round(coin * 0.3));
+      if (!versus) gainCoins(Math.round(coin * 0.3));
       P.ult = Math.min(1, P.ult + bump / 2);
     } else {
       gainCoins(coin);
@@ -429,7 +456,7 @@ export function createGame(mount, cfg, ui) {
     P.hp = 0;
     if (!net) {
       dead = true;
-      ui.over({ time, sc: score, wave, lv: P.lv, kills, df: diff.n });
+      finishMatch('wipe');
       return;
     }
     fall();
@@ -438,6 +465,9 @@ export function createGame(mount, cfg, ui) {
   // Co-op: a fallen player watches the others and comes back after 10 seconds
   function fall() {
     dead = true;
+    P.deaths++;
+    // Versus: tell the other player that they eliminated us
+    if (versus && performance.now() / 1000 - lastPvp < 5) net?.send({ t: 'pk' });
     respawn = 10;
     spectateIdx = 0;
     model.visible = false;
@@ -463,15 +493,26 @@ export function createGame(mount, cfg, ui) {
   }
 
   function checkMatchEnd() {
-    if (isHost && dead && (!remote || remote.dead)) finishMatch();
+    // Co-op ends when everyone is down. In versus a fallen player simply respawns.
+    if (isHost && dead && (!remote || (!versus && remote.dead))) finishMatch('wipe');
   }
 
-  function finishMatch() {
+  // Per-player results shown at the end: the host builds them and sends them to the guest
+  function buildResults() {
+    const players = [{ n: cfg.name || 'PLAYER', hero: hero.id, pk: P.pk, mk: P.mk, d: P.deaths }];
+    if (remote) players.push({ n: remote.name, hero: remote.heroId, pk: remote.pk, mk: remote.mk, d: remote.deaths });
+    const key = (p) => (versus ? p.pk * 10000 + p.mk : p.mk);
+    let mvp = 0;
+    players.forEach((p, i) => { if (key(p) > key(players[mvp])) mvp = i; });
+    return { players, mvp };
+  }
+
+  function finishMatch(reason = 'wipe') {
     if (finished) return;
     finished = true;
-    const stats = { time, sc: score, wave, kills, df: diff.n };
+    const stats = { time, sc: score, wave, kills, df: diff.n, mode: versus ? 'versus' : 'coop', reason, ...buildResults() };
     net?.send({ t: 'over', s: stats });
-    ui.over({ ...stats, lv: P.lv });
+    ui.over({ ...stats, lv: P.lv, you: 0 });
   }
 
   // A random player to spawn monsters around
@@ -570,12 +611,12 @@ export function createGame(mount, cfg, ui) {
 
   // What the pause menu shows: stats always, the shop only inside a green shrine
   function menuInfo() {
-    return { coins: P.coins, stats: statsList(), shop: shrineAt(P) ? shopList() : null };
+    return { coins: P.coins, stats: statsList(), shop: shopAt(P) ? shopList() : null, code: net?.code || roomCode, finish: !isGuest };
   }
 
   function buy(id) {
     const item = SHOP.find((s) => s.id === id);
-    if (!item || !manualPause || !shrineAt(P)) return;
+    if (!item || !manualPause || !shopAt(P)) return;
     const cost = priceOf(item);
     if (up[id] >= item.max || P.coins < cost) return;
     P.coins -= cost;
@@ -592,16 +633,16 @@ export function createGame(mount, cfg, ui) {
   // ---------------- HUD and minimap ----------------
   function sendHud() {
     const boss = enemies.find((e) => e.kind === 'boss');
-    const zone = zoneAt(P);
     ui.hud({
       hp: P.hp, max: P.max, coins: P.coins, lv: P.lv, wave, sc: score, mk: P.mk,
       d: 1 - P.dash / (P.dcd * (1 - P.cdr)), n: 1 - P.nova / (hero.e.cd * (1 - P.cdr)), q: 1 - P.q / (hero.q.cd * (1 - P.cdr)), u: P.ult, ch: charge,
       sh: P.shield, bs: P.boostSpeed, bp: P.boostPower, boss: boss ? boss.hp / boss.max : -1,
-      home: zone ? (world.shrines.includes(zone) ? 'shrine' : 'home') : '', hz: hazard,
+      home: isHome(P) ? 'home' : shrineAt(P) ? 'shrine' : '', hz: hazard,
+      pk: P.pk, dth: P.deaths, lim: limit, vs: versus, pkp: remote ? remote.pk : 0, rn: remote ? remote.name : '',
       aa: autoAttack, ak: !!keys.Space, tm: time, mp: mapOpen, ghost: ghost(),
       pr: remote ? remote.hp / remote.max : -1, pl: remote ? remote.lv : 1, pd: remote ? remote.dead : false,
       rs: dead && net ? Math.max(0, Math.ceil(respawn)) : 0,
-      po: remote ? [{ n: remote.name, h: remote.heroId, dead: remote.dead }] : [], ps: spectateIdx,
+      po: remote ? [{ n: remote.name, h: remote.heroId, dead: remote.dead, pk: remote.pk }] : [], ps: spectateIdx,
     });
   }
 
@@ -629,7 +670,7 @@ export function createGame(mount, cfg, ui) {
       g.fill();
     };
     g.clearRect(0, 0, c.width, c.height);
-    world.hazards.forEach((h) => dot(h, h.r * k, 'rgba(255,46,166,.3)'));
+    world.hazards.forEach((h) => dot(h, h.r * k, 'rgba(255,40,40,.4)'));
     world.obstacles.forEach((o) => dot(o, o.r * k, '#5a6aa0'));
     world.shrines.forEach((s) => dot(s, s.r * k, 'rgba(45,255,143,.45)'));
     world.homes.forEach((h) => dot(h, h.r * k, '#27c8ff'));
@@ -663,7 +704,7 @@ export function createGame(mount, cfg, ui) {
       if (fill) { g.fillStyle = fill; g.fill(); }
       if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); }
     };
-    world.hazards.forEach((h) => disc(h, h.r * k, 'rgba(255,46,166,.28)'));
+    world.hazards.forEach((h) => disc(h, h.r * k, 'rgba(255,40,40,.4)'));
     world.obstacles.forEach((o) => disc(o, o.r * k, '#4a587f'));
     world.shrines.forEach((s) => disc(s, s.r * k + 3, 'rgba(45,255,143,.3)', '#2dff8f'));
     world.homes.forEach((h) => disc(h, h.r * k + 3, 'rgba(39,200,255,.3)', '#27c8ff'));
@@ -684,23 +725,25 @@ export function createGame(mount, cfg, ui) {
 
   // ---------------- Co-op state ----------------
   let remote = null;
-  if (net && peerHero) {
+  function makeRemote() {
     const body = buildHero(peerHero, peerInfo.skin);
     // The partner's name floats above their head
     const mark = makeLabel(peerInfo.name || 'PARTNER', '#' + peerSkin.c1.toString(16).padStart(6, '0'));
     mark.position.y = 4.4;
     body.add(mark);
     scene.add(body);
-    const startX = myHome.x + (isHost ? 3 : -3);
+    const oh = versus ? HOMES[isHost ? 1 : 0] : myHome;   // where the partner starts
+    const startX = oh.x + (versus ? 0 : isHost ? 3 : -3);
     remote = {
       self: false, model: body, mark, color: peerSkin.c1, name: peerInfo.name || 'PARTNER', heroId: peerHero.id,
       ghost: false, ghostShown: false,
-      x: startX, z: myHome.z, tx: startX, tz: myHome.z,
+      x: startX, z: oh.z, tx: startX, tz: oh.z, pk: 0, mk: 0, deaths: 0,
       vis: Math.PI, tvis: Math.PI, rel: 0, trel: 0,
       stride: 0, swing: 0, speedNow: 0,
       hp: peerHero.hp, max: peerHero.hp, lv: 1, dead: false,
     };
   }
+  if (net && peerHero) makeRemote();
   let remoteHurt = 0, hurtTimer = 0, netTimer = 0, snapTimer = 0, finished = false;
   const proxyById = new Map();   // guest: monster copies by id
   const foeMeshes = [];          // guest: monster projectiles
@@ -731,7 +774,7 @@ export function createGame(mount, cfg, ui) {
   // Movement, aiming and attacking for the local player
   function updatePlayer(dt) {
     const atHome = isHome(P);
-    hazard = world.hazards.some((h) => dist(P, h) < h.r) ? map.hazard : '';
+    hazard = world.hazards.some((h) => dist(P, h) < h.r) ? 'lava' : '';   // red circles hurt on every arena
     if (atHome) P.hp = Math.min(P.max, P.hp + 18 * dt);
     if (hazard === 'lava' || hazard === 'plasma') hurt(10 * diff.dmg * dt);
 
@@ -806,6 +849,12 @@ export function createGame(mount, cfg, ui) {
             damageEnemy(e, s.dmg);
             if (s.pierce-- <= 0) gone = true;
           }
+        }
+        // Versus: shots can hit the other player
+        if (!gone && pvpOk() && !s.hit.has(remote) && dist(s, remote) < PLAYER_RADIUS + s.size) {
+          s.hit.add(remote);
+          hitPlayer(s.dmg);
+          if (s.pierce-- <= 0) gone = true;
         }
       }
       if (gone) { scene.remove(s.mesh); shots.splice(i, 1); }
@@ -1047,9 +1096,10 @@ export function createGame(mount, cfg, ui) {
       netTimer = 0.05;
       net.send({
         t: 'p', x: +P.x.toFixed(2), z: +P.z.toFixed(2), v: +P.vis.toFixed(2), r: +P.rel.toFixed(2),
-        a: P.swing > 0 || charging ? 1 : 0, h: Math.ceil(P.hp), H: P.max, l: P.lv, d: dead ? 1 : 0, g: ghost() ? 1 : 0,
+        a: P.swing > 0 || charging ? 1 : 0, h: Math.ceil(P.hp), H: P.max, l: P.lv, d: dead ? 1 : 0, g: ghost() ? 1 : 0, K: P.pk, M: P.mk, D: P.deaths,
       });
     }
+    if (pvpOut > 0.001) { net.send({ t: 'pvp', v: +pvpOut.toFixed(2) }); pvpOut = 0; }
     if (!isHost) return;
     snapTimer -= dt;
     if (snapTimer <= 0) { snapTimer = 0.066; net.send(snapshot()); }
@@ -1068,6 +1118,7 @@ export function createGame(mount, cfg, ui) {
         remote.tx = m.x; remote.tz = m.z; remote.tvis = m.v; remote.trel = m.r;
         remote.swing = m.a; remote.hp = m.h; remote.max = m.H; remote.lv = m.l;
         remote.ghost = !!m.g;
+        remote.pk = m.K | 0; remote.mk = m.M | 0; remote.deaths = m.D | 0;
         if (m.d && !remote.dead) {
           remote.dead = true;
           banner(remote.name + ' FELL', '#ff4fa3');
@@ -1091,7 +1142,7 @@ export function createGame(mount, cfg, ui) {
         if (!isGuest) break;
         // The killer gets all the coins, the partner a smaller share
         const mine = m.by === 1;
-        gainCoins(mine ? m.coin : Math.round(m.coin * 0.3));
+        if (mine) gainCoins(m.coin); else if (!versus) gainCoins(Math.round(m.coin * 0.3));
         if (mine) P.mk++;
         const bump = m.k === 'boss' ? 1 : 0.04;
         P.ult = Math.min(1, P.ult + (mine ? bump : bump / 2));
@@ -1101,12 +1152,25 @@ export function createGame(mount, cfg, ui) {
         break;
       }
       case 'hurt': hurt(m.d); break;
+      case 'pvp':
+        // Damage from the other player (versus). Houses and shrines protect.
+        if (!versus || zoneAt(P)) break;
+        lastPvp = performance.now() / 1000;
+        hurt(m.v);
+        break;
+      case 'pk':
+        P.pk++;
+        gainCoins(150);
+        P.ult = Math.min(1, P.ult + 0.3);
+        banner('YOU ELIMINATED ' + (remote?.name || 'THEM'), '#ffd24a');
+        sound.level();
+        break;
       case 'pick': applyPickup(m.type); break;
       case 'b': banner(m.x, m.c); break;
       case 'over': {
         if (finished) break;
         finished = true;
-        ui.over({ ...m.s, lv: P.lv });
+        ui.over({ ...m.s, lv: P.lv, you: 1 });
         break;
       }
       default: break;
@@ -1143,6 +1207,7 @@ export function createGame(mount, cfg, ui) {
     updateEffects(dt);
     if (net) syncNet(dt);
 
+    if (limit > 0 && !isGuest && time >= limit) finishMatch('time');
     if (!dead && P.regen > 0) P.hp = Math.min(P.max, P.hp + P.regen * dt);
     if (dead && net && !finished) {
       respawn -= dt;
@@ -1295,14 +1360,50 @@ export function createGame(mount, cfg, ui) {
     const zoom = 1 - Math.sin((Math.min(levelGlow, 1.2) / 1.2) * Math.PI) * 0.12;
     camera.position.set(f.x, 27 * zoom, f.z + 20 * zoom);
     camera.lookAt(f.x, 0, f.z);
-    composer.render();
+    if (!away) composer.render();
 
     hudTimer -= dt;
-    if (hudTimer <= 0 && (!dead || net)) { hudTimer = 0.08; sendHud(); drawMinimap(); if (mapOpen) drawFullMap(); }
+    if (hudTimer <= 0 && !away && (!dead || net)) { hudTimer = 0.08; sendHud(); drawMinimap(); if (mapOpen) drawFullMap(); }
   }
-  const unlisten = net ? net.listen(onNet) : null;
-  const unclose = net ? net.onClose(onPartnerLeft) : null;
-  banner(net ? 'FIGHT TOGETHER' : 'LEAVE HOME TO FIGHT', hero.css);
+  let unlisten = net ? net.listen(onNet) : null;
+  let unclose = net ? net.onClose(onPartnerLeft) : null;
+  banner(net ? (versus ? 'VERSUS: MOST KILLS WINS' : 'FIGHT TOGETHER') : 'LEAVE HOME TO FIGHT', hero.css);
+
+  // A friend joins a game that is already running (or comes back after leaving)
+  function attach(link, info) {
+    if (finished || remote || (net && net !== link)) return false;
+    const first = !net;
+    net = link;
+    isHost = link.role === 'host';
+    isGuest = !isHost;
+    peerInfo = info;
+    peerHero = HEROES[info.hero];
+    peerSkin = peerHero.skins[info.skin] || peerHero.skins[0];
+    peerShotMat.color.setHex(peerSkin.c1);
+    makeRemote();
+    if (first) {
+      unlisten = net.listen(onNet);
+      unclose = net.onClose(onPartnerLeft);
+    }
+    if (paused && manualPause) { paused = false; inputLock = true; }
+    banner(remote.name + ' JOINED', '#2dff8f');
+    sound.level();
+    return true;
+  }
+
+  // The lobby can be opened on top of a running game: the world keeps going, the player hides
+  function setAway(value) {
+    if (value === away) return;
+    if (value) {
+      if (manualPause) togglePause();
+      if (mapOpen) toggleMap();
+    }
+    away = value;
+    inputLock = value;
+    onBlur();
+    if (!net) paused = value;
+    sound.setMuted(value || userMuted);
+  }
   recompute();
   loop();
 
@@ -1345,6 +1446,10 @@ export function createGame(mount, cfg, ui) {
       buy,
       map: toggleMap,
       spectate: (i) => { spectateIdx = i; },
+      attach,
+      away: setAway,
+      finish: () => { if (!isGuest) finishMatch('finish'); },
+      setRoom: (code) => { roomCode = code || ''; },
       charge: (on) => { if (on) charging = true; else releaseHeavy(); },
     },
   };

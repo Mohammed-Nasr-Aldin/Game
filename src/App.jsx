@@ -9,14 +9,16 @@ import { HEROES, MAPS, DIFFS } from './game/config.js';
 import { createSound } from './game/fx.js';
 import { hostRoom, joinRoom } from './game/net.js';
 
-const cfg0 = () => ({ hero: 0, skin: 0, map: 0, dif: 0 });
+const cfg0 = () => ({ hero: 0, skin: 0, map: 0, dif: 0, mode: 'coop', limit: 0 });
+
+const LIMITS = [{ n: 'OPEN', v: 0 }, { n: '5 MIN', v: 5 }, { n: '10 MIN', v: 10 }, { n: '15 MIN', v: 15 }];
 
 // Default HUD values used before the game sends its first update
 const DEFAULT_HUD = {
   hp: 1, max: 1, coins: 0, mk: 0, lv: 1, wave: 1, sc: 0,
   d: 1, n: 1, q: 1, u: 0, ch: 0,
   sh: 0, bs: 0, bp: 0, boss: -1, home: '', hz: '', aa: false, ak: false, tm: 0, pr: -1, pl: 1, pd: false,
-  mp: false, ghost: false, rs: 0, po: [], ps: 0,
+  mp: false, ghost: false, rs: 0, po: [], ps: 0, pk: 0, dth: 0, lim: 0, vs: false, pkp: 0, rn: '',
 };
 
 // Seconds -> mm:ss (or h:mm:ss after an hour)
@@ -185,7 +187,7 @@ function HeroInfo({ hero, touch }) {
   );
 }
 
-function Menu({ cfg, pick, best, start, lobby, name, setName }) {
+function Menu({ cfg, pick, best, start, lobby, name, setName, live, back }) {
   const hero = HEROES[cfg.hero];
   const map = MAPS[cfg.map];
   const touch = isTouch();
@@ -307,6 +309,24 @@ function Menu({ cfg, pick, best, start, lobby, name, setName }) {
             ))}
           </div>
 
+          <div className="lbl">GAME MODE</div>
+          <div className="dif">
+            <button className={cfg.mode === 'coop' ? 'on' : ''} disabled={guest} onClick={() => pickRoom('mode', 'coop')}>CO-OP</button>
+            <button className={cfg.mode === 'versus' ? 'on' : ''} disabled={guest} onClick={() => pickRoom('mode', 'versus')}>VERSUS</button>
+          </div>
+          <small className="mode-note">
+            {cfg.mode === 'versus'
+              ? 'Each player has their own house. Monsters attack everyone. Most player kills wins.'
+              : 'Fight the monsters together.'}
+          </small>
+
+          <div className="lbl">TIME LIMIT</div>
+          <div className="dif">
+            {LIMITS.map((l) => (
+              <button key={l.v} className={cfg.limit === l.v ? 'on' : ''} disabled={guest} onClick={() => pickRoom('limit', l.v)}>{l.n}</button>
+            ))}
+          </div>
+
           <div className="lbl">CO-OP ONLINE</div>
           <div className="coop">
             {!lobby.link && (
@@ -354,9 +374,16 @@ function Menu({ cfg, pick, best, start, lobby, name, setName }) {
             {lobby.msg && <small className="coop-msg">{lobby.msg}</small>}
           </div>
 
-          <button className="start" disabled={guest} onClick={start}>
-            {guest ? 'WAITING FOR HOST...' : lobby.link && lobby.peer ? 'START CO-OP' : 'ENTER ARENA'}
-          </button>
+          {live && <button className="start" onClick={back}>RETURN TO GAME</button>}
+          {!(live && guest) && (
+            <button className={'start' + (live ? ' alt' : '')} disabled={guest} onClick={start}>
+              {guest
+                ? 'WAITING FOR HOST...'
+                : live
+                  ? 'NEW GAME'
+                  : lobby.link && lobby.peer ? (cfg.mode === 'versus' ? 'START VERSUS' : 'START CO-OP') : 'ENTER ARENA'}
+            </button>
+          )}
         </aside>
       </main>
 
@@ -397,17 +424,45 @@ function StatusTags({ hud }) {
 }
 
 function GameOver({ result, best, retry, menu, waiting }) {
+  const players = result.players || [];
+  const versus = result.mode === 'versus';
+  const key = (p) => (versus ? p.pk * 10000 + p.mk : p.mk);
+  const draw = players.length > 1 && players.every((p) => key(p) === key(players[0]));
+  const title = result.reason === 'wipe' && !versus
+    ? 'THE ARENA HAS FALLEN'
+    : versus
+      ? (draw ? 'DRAW' : (players[result.mvp]?.n || 'PLAYER') + ' WINS')
+      : 'MATCH COMPLETE';
   return (
     <div className="ov">
-      <h2>THE ARENA HAS FALLEN</h2>
+      <h2>{title}</h2>
       <div className="stat">
-        {result.df}<br />
+        {result.df} · {versus ? 'VERSUS' : 'CO-OP'}<br />
         Score <b>{result.sc}</b> · Best <b>{best}</b><br />
-        Time <b>{formatTime(result.time)}</b> · Wave <b>{result.wave}</b> · Level <b>{result.lv}</b> · Kills <b>{result.kills}</b>
+        Time <b>{formatTime(result.time)}</b> · Wave <b>{result.wave}</b>
       </div>
+      {players.length > 0 && (
+        <table className="results">
+          <thead>
+            <tr><th>PLAYER</th><th>CHAMPION</th>{versus && <th>PLAYER KILLS</th>}<th>MONSTERS</th><th>DEATHS</th><th /></tr>
+          </thead>
+          <tbody>
+            {players.map((p, i) => (
+              <tr key={i} className={i === result.you ? 'me' : ''}>
+                <td>{p.n}{i === result.you ? ' (YOU)' : ''}</td>
+                <td>{HEROES.find((h) => h.id === p.hero)?.n || ''}</td>
+                {versus && <td>{p.pk}</td>}
+                <td>{p.mk}</td>
+                <td>{p.d}</td>
+                <td>{i === result.mvp && !draw ? <span className="mvp">MVP</span> : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {waiting && <p>The host can start another match.</p>}
       <div className="opts">
-        {!waiting && <button className="btn go" onClick={retry}>RETRY</button>}
+        {!waiting && <button className="btn go" onClick={retry}>PLAY AGAIN</button>}
         <button className="btn" onClick={menu}>LOBBY</button>
       </div>
     </div>
@@ -419,6 +474,7 @@ function GameOver({ result, best, retry, menu, waiting }) {
 // ---------------------------------------------------------------------
 export default function App() {
   const [screen, setScreen] = useState('menu');
+  const [gameId, setGameId] = useState(0);   // 0 = no game is running
   const [cfg, setCfg] = useState(cfg0);
   const [hud, setHud] = useState(DEFAULT_HUD);
   const [paused, setPaused] = useState(false);
@@ -462,10 +518,11 @@ export default function App() {
   // Talk to the friend while in the lobby (the game takes over once it starts)
   useEffect(() => {
     if (!link) return undefined;
+    const roomInfo = () => ({ t: 'room', map: cfgRef.current.map, dif: cfgRef.current.dif, mode: cfgRef.current.mode, limit: cfgRef.current.limit });
     const sendSelection = () => link.send({ t: 'sel', hero: cfgRef.current.hero, skin: cfgRef.current.skin, name: nameRef.current.trim() });
     // The host tells the guest which arena and difficulty are picked
     const sendRoom = () => {
-      if (link.role === 'host') link.send({ t: 'room', map: cfgRef.current.map, dif: cfgRef.current.dif });
+      if (link.role === 'host') link.send(roomInfo());
     };
     sendSelection();
     const off = link.listen((m) => {
@@ -474,12 +531,20 @@ export default function App() {
         setPeer({ hero: m.hero, skin: m.skin, name: m.name });
         if (first) sendSelection();   // answer once so both sides know each other
         sendRoom();
+        // A friend arrives while this game is already running: they join it right away
+        if (link.role === 'host' && game.current) {
+          const joined = game.current.api.attach(link, { hero: m.hero, skin: m.skin, name: m.name });
+          if (joined) link.send({ ...roomInfo(), t: 'start' });
+        }
       }
       if (m.t === 'room' && link.role === 'guest') {
-        setCfg((c) => ({ ...c, map: m.map, dif: m.dif }));
+        setCfg((c) => ({ ...c, map: m.map, dif: m.dif, mode: m.mode || 'coop', limit: m.limit || 0 }));
       }
       if (m.t === 'start' && screenRef.current !== 'play') {
-        setCfg((c) => ({ ...c, map: m.map, dif: m.dif }));
+        cfgRef.current = { ...cfgRef.current, map: m.map, dif: m.dif, mode: m.mode || 'coop', limit: m.limit || 0 };
+        setCfg(cfgRef.current);
+        setResult(null);
+        setGameId((n) => n + 1);
         setScreen('play');
       }
     });
@@ -498,8 +563,8 @@ export default function App() {
 
   // The host keeps the guest's arena view in sync
   useEffect(() => {
-    if (link?.open && link.role === 'host') link.send({ t: 'room', map: cfg.map, dif: cfg.dif });
-  }, [cfg.map, cfg.dif]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (link?.open && link.role === 'host') link.send({ t: 'room', map: cfg.map, dif: cfg.dif, mode: cfg.mode, limit: cfg.limit });
+  }, [cfg.map, cfg.dif, cfg.mode, cfg.limit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openRoom = async (action) => {
     setBusy(true);
@@ -522,12 +587,13 @@ export default function App() {
 
   // Create when entering the play screen, dispose it when leaving
   useEffect(() => {
-    if (screen !== 'play') return undefined;
+    if (!gameId) return undefined;
 
     // Co-op only when a friend is really connected
     const coop = !!(linkRef.current && peerRef.current && linkRef.current.open);
     const instance = createGame(mount.current, {
-      ...cfg,
+      ...cfgRef.current,
+      code: linkRef.current?.code || '',
       name: nameRef.current.trim() || 'PLAYER',
       net: coop ? linkRef.current : null,
       peer: coop ? peerRef.current : null,
@@ -547,6 +613,7 @@ export default function App() {
           writeBest(next);
           return next;
         });
+        setGameId(0);
         setScreen('over');
       },
     });
@@ -560,7 +627,12 @@ export default function App() {
       setBanner(null);
       setHud(DEFAULT_HUD);
     };
-  }, [screen, cfg]);
+  }, [gameId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep the running game informed about the room code (shown in the ESC menu)
+  useEffect(() => {
+    game.current?.api.setRoom(link?.code || '');
+  }, [link]);
 
   // Damage flash
   useEffect(() => {
@@ -576,22 +648,29 @@ export default function App() {
 
   const pick = (key, value) => setCfg((c) => ({ ...c, [key]: value }));
   const play = () => {
-    // The host tells the friend to start with the same arena and difficulty
-    if (link?.role === 'host' && link.open && peer) link.send({ t: 'start', map: cfg.map, dif: cfg.dif });
+    // The host tells the friend to start with the same arena, difficulty, mode and time limit
+    if (link?.role === 'host' && link.open && peer) {
+      link.send({ t: 'start', map: cfg.map, dif: cfg.dif, mode: cfg.mode, limit: cfg.limit });
+    }
+    setResult(null);
+    setGameId((n) => n + 1);
     setScreen('play');
   };
+  // The lobby opens on top of the running game; the game keeps going and the player hides
+  const toLobby = () => { game.current?.api.away(true); setScreen('menu'); };
+  const backToGame = () => { game.current?.api.away(false); setScreen('play'); };
   const api = () => game.current?.api;
 
   return (
     <>
-      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} lobby={lobby} name={name} setName={setName} />}
+      {screen === 'menu' && <Menu cfg={cfg} pick={pick} best={best} start={play} lobby={lobby} name={name} setName={setName} live={gameId > 0} back={backToGame} />}
 
       {screen === 'over' && result && (
         <GameOver result={result} best={best} retry={play} menu={() => setScreen('menu')} waiting={link?.role === 'guest' && !!peer} />
       )}
 
-      {screen === 'play' && (
-        <>
+      {gameId > 0 && (
+        <div style={{ display: screen === 'play' ? 'block' : 'none' }}>
           <div className="mount" ref={mount} />
           <div className="flash" ref={flashRef} />
           <div className="jb" ref={moveBase} />
@@ -618,7 +697,10 @@ export default function App() {
               </div>
               <div className="right">
                 <div>WAVE <b>{hud.wave}</b> · SCORE <b>{hud.sc}</b></div>
-                <div>TIME <b>{formatTime(hud.tm)}</b></div>
+                {hud.lim > 0
+                  ? <div>TIME LEFT <b>{formatTime(Math.max(0, hud.lim - hud.tm))}</b></div>
+                  : <div>TIME <b>{formatTime(hud.tm)}</b></div>}
+                {hud.vs && <div className="vs-score">{name || 'YOU'} <b>{hud.pk}</b> : <b>{hud.pkp}</b> {hud.rn || '...'}</div>}
                 <canvas ref={mini} className="mini" width={256} height={256} />
                 <button className="map-btn" onClick={() => api()?.map()}>MAP{!touch && ' (M)'}</button>
               </div>
@@ -723,14 +805,16 @@ export default function App() {
                   </div>
                 )}
               </div>
+              {menuInfo.code && <div className="room-line">ROOM CODE <b>{menuInfo.code}</b></div>}
               <p>Press ESC to resume. Other players see you as faded while this menu is open.</p>
               <div className="opts">
                 <button className="btn go" onClick={() => api()?.pause()}>RESUME</button>
-                <button className="btn" onClick={() => setScreen('menu')}>LOBBY</button>
+                {menuInfo.finish && <button className="btn red" onClick={() => api()?.finish()}>FINISH</button>}
+                <button className="btn" onClick={toLobby}>LOBBY</button>
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
     </>
   );

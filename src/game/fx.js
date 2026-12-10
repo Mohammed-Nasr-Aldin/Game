@@ -182,6 +182,7 @@ export function createSound() {
       }, track.beat * 1000);
     }),
     toggle: () => { muted = !muted; },
+    setMuted: (value) => { muted = !!value; },
     dispose: () => { clearInterval(musicTimer); ctx?.close(); ctx = null; },
   };
 }

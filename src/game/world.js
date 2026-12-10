@@ -163,12 +163,12 @@ export function buildWorld(scene, map, homeCount = 1) {
   const shrineDisc = new THREE.MeshBasicMaterial({ color: 0x2dff8f, transparent: true, opacity: 0.12, depthWrite: false });
   const shrineBeam = new THREE.MeshBasicMaterial({ color: 0x2dff8f, transparent: true, opacity: 0.1, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
   const shrineSpin = [];
-  for (let tries = 0; tries < 600 && shrines.length < 14; tries++) {
+  for (let tries = 0; tries < 2500 && shrines.length < 30; tries++) {
     const p = spot(9);
     if (!p) continue;
     // Far from every other shrine so they are well distributed
-    if (shrines.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < 110)) continue;
-    const shrine = { ...p, r: 7 };
+    if (shrines.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < 72)) continue;
+    const shrine = { ...p, r: 4.5 };
     shrines.push(shrine);
     const disc = new THREE.Mesh(new THREE.CircleGeometry(shrine.r, 40), shrineDisc);
     disc.rotation.x = -Math.PI / 2;
@@ -176,7 +176,7 @@ export function buildWorld(scene, map, homeCount = 1) {
     const rim = new THREE.Mesh(new THREE.TorusGeometry(shrine.r, 0.14, 8, 64), shrineGlow);
     rim.rotation.x = Math.PI / 2;
     rim.position.set(p.x, 0.12, p.z);
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 30, 20, 1, true), shrineBeam);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 26, 20, 1, true), shrineBeam);
     beam.position.set(p.x, 15, p.z);
     const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(1), shrineGlow);
     crystal.position.set(p.x, 2.6, p.z);
@@ -186,7 +186,8 @@ export function buildWorld(scene, map, homeCount = 1) {
   }
 
   // Hazard pools
-  const hazardMat = new THREE.MeshBasicMaterial({ color: map.glow[1], transparent: true, opacity: 0.12, depthWrite: false });
+  const hazardMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.16, depthWrite: false });
+  const hazardRim = mat(0xff3030, 0.9);
   for (let i = 0; i < 110; i++) {
     const r = 4 + rand() * 5;
     const p = spot(r);
@@ -195,7 +196,7 @@ export function buildWorld(scene, map, homeCount = 1) {
     const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 40), hazardMat);
     disc.rotation.x = -Math.PI / 2;
     disc.position.set(p.x, 0.06, p.z);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(r, 0.08, 6, 64), glowMats[1]);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(r, 0.08, 6, 64), hazardRim);
     rim.rotation.x = Math.PI / 2;
     rim.position.set(p.x, 0.1, p.z);
     scene.add(disc, rim);
