@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createGame } from './game/Game.js';
 import { Preview } from './game/Preview.js';
 import { ArenaPreview } from './game/ArenaPreview.js';
-import { HEROES, MAPS, DIFFS } from './game/config.js';
+import { HEROES, MAPS, DIFFS, arenaFor } from './game/config.js';
 import { createSound } from './game/fx.js';
 import { hostRoom, joinRoom } from './game/net.js';
 
@@ -40,6 +40,8 @@ const TIPS = [
   'Go home to heal. Monsters cannot enter your house or the green shrines.',
   'Stand in a green shrine and press ESC to spend coins on upgrades.',
   'Press M to open the map. You are hidden while it is open.',
+  'Purple rifts teleport you to a random other rift. Each trip ends somewhere new.',
+  'Versus: killing a player pays far more coins than killing a monster.',
   'The longer you survive, the stronger the small monsters get.',
   'Each arena changes how monsters behave. Try them all.',
   'Co-op: create a room, send the code to a friend, and fight side by side.',
@@ -482,6 +484,7 @@ export default function App() {
   const [name, setNameState] = useState(readName);
   const [result, setResult] = useState(null);
   const [banner, setBanner] = useState(null);
+  const [feed, setFeed] = useState([]);   // kill feed lines
   const [flash, setFlash] = useState(0);
   const [best, setBest] = useState(readBest);
 
@@ -506,6 +509,7 @@ export default function App() {
   const flashRef = useRef(null);
 
   const setName = (v) => { setNameState(v); writeName(v.trim()); };
+  const arenaRef = useRef(arenaFor('coop', 1));
   const nameRef = useRef(name);
   nameRef.current = name;
   const touch = isTouch();
@@ -534,13 +538,14 @@ export default function App() {
         // A friend arrives while this game is already running: they join it right away
         if (link.role === 'host' && game.current) {
           const joined = game.current.api.attach(link, { hero: m.hero, skin: m.skin, name: m.name });
-          if (joined) link.send({ ...roomInfo(), t: 'start' });
+          if (joined) link.send({ ...roomInfo(), t: 'start', arena: arenaRef.current });
         }
       }
       if (m.t === 'room' && link.role === 'guest') {
         setCfg((c) => ({ ...c, map: m.map, dif: m.dif, mode: m.mode || 'coop', limit: m.limit || 0 }));
       }
       if (m.t === 'start' && screenRef.current !== 'play') {
+        arenaRef.current = m.arena || arenaFor(m.mode || 'coop', 2);
         cfgRef.current = { ...cfgRef.current, map: m.map, dif: m.dif, mode: m.mode || 'coop', limit: m.limit || 0 };
         setCfg(cfgRef.current);
         setResult(null);
@@ -593,6 +598,7 @@ export default function App() {
     const coop = !!(linkRef.current && peerRef.current && linkRef.current.open);
     const instance = createGame(mount.current, {
       ...cfgRef.current,
+      arena: arenaRef.current,
       code: linkRef.current?.code || '',
       name: nameRef.current.trim() || 'PLAYER',
       net: coop ? linkRef.current : null,
@@ -604,6 +610,11 @@ export default function App() {
       ja: [aimBase.current, aimKnob.current],
       hud: setHud,
       banner: setBanner,
+      feed: (text, color) => {
+        const id = Math.random();
+        setFeed((list) => [...list.slice(-5), { id, text, color }]);
+        setTimeout(() => setFeed((list) => list.filter((f) => f.id !== id)), 7000);
+      },
       flash: setFlash,
       pause: (open, info) => { setPaused(!!open); setMenuInfo(open ? info : null); },
       over: (r) => {
@@ -649,8 +660,9 @@ export default function App() {
   const pick = (key, value) => setCfg((c) => ({ ...c, [key]: value }));
   const play = () => {
     // The host tells the friend to start with the same arena, difficulty, mode and time limit
+    arenaRef.current = arenaFor(cfg.mode, link?.open && peer ? 2 : 1);
     if (link?.role === 'host' && link.open && peer) {
-      link.send({ t: 'start', map: cfg.map, dif: cfg.dif, mode: cfg.mode, limit: cfg.limit });
+      link.send({ t: 'start', map: cfg.map, dif: cfg.dif, mode: cfg.mode, limit: cfg.limit, arena: arenaRef.current });
     }
     setResult(null);
     setGameId((n) => n + 1);
@@ -681,12 +693,16 @@ export default function App() {
             <div className="ban" key={banner.k} style={{ color: banner.c }}>{banner.t}</div>
           )}
 
+          <div className="feed">
+            {feed.map((f) => <div key={f.id} style={{ color: f.color }}>{f.text}</div>)}
+          </div>
+
           <div className="hud">
             <div className="row">
               <div className="box" style={{ '--hc': hero.css }}>
                 <div>{hero.n} · HP {Math.ceil(hud.hp)}/{hud.max} · LV {hud.lv}</div>
                 <div className="bar hp"><i style={{ width: (hud.hp / hud.max) * 100 + '%' }} /></div>
-                <div className="coins">COINS <b>{hud.coins}</b> · KILLS <b>{hud.mk}</b></div>
+                <div className="coins">COINS <b>{hud.coins}</b> · MONSTERS <b>{hud.mk}</b>{hud.vs && <> · PLAYERS <b>{hud.pk}</b></>}</div>
                 <StatusTags hud={hud} />
                 {hud.pr >= 0 && peer && (
                   <div className="partner">

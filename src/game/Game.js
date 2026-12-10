@@ -2,7 +2,7 @@
 //  Game.js - main loop: input, combat, enemies, waves, pickups, HUD
 // =====================================================================
 import * as THREE from 'three';
-import { HEROES, MAPS, DIFFS, ARENA, HOMES, PLAYER_RADIUS, PVP_SCALE } from './config.js';
+import { HEROES, MAPS, DIFFS, ARENA, makeHomes, PLAYER_RADIUS, PVP_SCALE } from './config.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -41,6 +41,10 @@ export function createGame(mount, cfg, ui) {
   let peerInfo = cfg.peer || null;
   let peerHero = net && peerInfo ? HEROES[peerInfo.hero] : null;
   const versus = cfg.mode === 'versus';
+  const A = cfg.arena || ARENA;   // half size of the arena (versus rooms are smaller)
+  const HOMES = makeHomes(A);
+  const myName = cfg.name || 'PLAYER';
+  const feed = (text, color) => ui.feed?.(text, color || '#ffffff');
   const limit = (cfg.limit || 0) * 60;   // match length in seconds (0 = open ended)
   let roomCode = cfg.code || '';
   // In versus every player has a house of their own
@@ -74,7 +78,7 @@ export function createGame(mount, cfg, ui) {
   const lamp = new THREE.PointLight(new THREE.Color(skin.c1).lerp(new THREE.Color(0xffffff), 0.15), 140, 24, 1.8);
   scene.add(lamp);
 
-  const world = buildWorld(scene, map, versus ? 2 : 1);
+  const world = buildWorld(scene, map, versus ? 2 : 1, A);
   // Places monsters cannot enter: the houses and the green upgrade shrines
   const safeZones = [...world.homes, ...world.shrines];
   const zoneAt = (o) => safeZones.find((z) => dist(o, z) < z.r);
@@ -107,7 +111,7 @@ export function createGame(mount, cfg, ui) {
   const effects = [];
   let wave = 0, score = 0, kills = 0, nextWave = 3, paused = false, dead = false;
   let spawnTimer = 0, levelGlow = 0;
-  let away = false, userMuted = false, pvpOut = 0, lastPvp = -99, inputLock = false, mapOpen = false, respawn = 0, spectateIdx = 0, ghostShown = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
+  let portalCool = 0, lastPvpOut = -99, away = false, userMuted = false, pvpOut = 0, lastPvp = -99, inputLock = false, mapOpen = false, respawn = 0, spectateIdx = 0, ghostShown = false, enemyId = 0, pickId = 0;   // inputLock: menus open while the world keeps running (co-op)
   let charging = false, charge = 0, time = 0, hudTimer = 0, bannerKey = 0, hazard = '';
 
   const banner = (t, c) => ui.banner({ t, c, k: ++bannerKey });
@@ -341,6 +345,7 @@ export function createGame(mount, cfg, ui) {
   // Damage to the other player is collected here and sent a few times per second
   function hitPlayer(amount) {
     pvpOut += amount * PVP_SCALE;
+    lastPvpOut = performance.now() / 1000;
     sound.hit();
     particles.burst(remote.x, 2, remote.z, skin.c1, 4, 8, 0.7);
   }
@@ -376,6 +381,42 @@ export function createGame(mount, cfg, ui) {
   // ---------------- Movement ----------------
   function movePlayer(dx, dz) {
     world.move(P, dx, dz, PLAYER_RADIUS);
+    // Versus: the other player's house is closed to us
+    if (versus) {
+      const fh = HOMES[isGuest ? 0 : 1];
+      const d = dist(P, fh), lim = fh.r + PLAYER_RADIUS + 0.5;
+      if (d < lim && d > 0.001) {
+        P.x = fh.x + ((P.x - fh.x) / d) * lim;
+        P.z = fh.z + ((P.z - fh.z) / d) * lim;
+      }
+    }
+  }
+
+  // Step into a rift and come out of a different, randomly chosen one
+  function useRifts() {
+    if (portalCool > 0 || inputLock || dead || !world.portals.length) return;
+    const from = world.portals.find((p) => dist(P, p) < p.r);
+    if (!from) return;
+    const others = world.portals.filter((p) => p !== from);
+    const to = others[Math.floor(Math.random() * others.length)];
+    if (!to) return;
+    let nx = to.x, nz = to.z;
+    for (let tries = 0; tries < 12; tries++) {
+      const a = Math.random() * Math.PI * 2;
+      nx = to.x + Math.cos(a) * (to.r + 3);
+      nz = to.z + Math.sin(a) * (to.r + 3);
+      if (!world.blocked(nx, nz, PLAYER_RADIUS + 0.5)) break;
+    }
+    particles.burst(P.x, 2, P.z, 0xb45bff, 40, 12, 1.2);
+    ringEffect(P.x, P.z, 6, 0xb45bff);
+    P.x = clamp(nx, -A + 2, A - 2);
+    P.z = clamp(nz, -A + 2, A - 2);
+    P.vx = P.vz = 0;
+    portalCool = 1.5;
+    particles.burst(P.x, 2, P.z, 0xb45bff, 40, 12, 1.2);
+    ringEffect(P.x, P.z, 6, 0xb45bff);
+    sound.level();
+    banner('RIFT', '#b45bff');
   }
 
   // ---------------- Enemies ----------------
@@ -384,8 +425,8 @@ export function createGame(mount, cfg, ui) {
     do {
       const a = Math.random() * Math.PI * 2;
       const d = 28 + Math.random() * 22;
-      x = clamp(center.x + Math.cos(a) * d, -ARENA + 3, ARENA - 3);
-      z = clamp(center.z + Math.sin(a) * d, -ARENA + 3, ARENA - 3);
+      x = clamp(center.x + Math.cos(a) * d, -A + 3, A - 3);
+      z = clamp(center.z + Math.sin(a) * d, -A + 3, A - 3);
     tries++;
     } while (tries < 30 && (safeZones.some((zn) => Math.hypot(x - zn.x, z - zn.z) < zn.r + 6) || world.blocked(x, z, 3)));
 
@@ -441,6 +482,7 @@ export function createGame(mount, cfg, ui) {
       P.mk++;
       P.ult = Math.min(1, P.ult + bump);
     }
+    if (e.kind === 'boss') feed((fromRemote ? remote?.name : myName) + ' slayed the COLOSSUS', '#ffd24a');
     if (Math.random() < 0.12) dropPickup(e.x, e.z);
     ringEffect(e.x, e.z, e.r * 2.5, e.color);
     particles.burst(e.x, e.r + 0.8, e.z, e.color, e.kind === 'boss' ? 90 : 18, 12, e.kind === 'boss' ? 2 : 1);
@@ -467,7 +509,12 @@ export function createGame(mount, cfg, ui) {
     dead = true;
     P.deaths++;
     // Versus: tell the other player that they eliminated us
-    if (versus && performance.now() / 1000 - lastPvp < 5) net?.send({ t: 'pk' });
+    if (versus && performance.now() / 1000 - lastPvp < 5) {
+      net?.send({ t: 'pk' });
+      feed((remote?.name || 'ENEMY') + ' killed ' + myName, '#ff4fa3');
+    } else {
+      feed(myName + ' was killed by monsters', '#ff9a4a');
+    }
     respawn = 10;
     spectateIdx = 0;
     model.visible = false;
@@ -606,6 +653,7 @@ export function createGame(mount, cfg, ui) {
       ['COIN BONUS', '+' + Math.round((P.fortune - 1) * 100) + '%'],
       ['SHOT RANGE', '+' + Math.round((P.reach - 1) * 100) + '%'],
       ['MONSTER KILLS', String(P.mk)],
+      ['PLAYER KILLS', String(P.pk)],
     ];
   }
 
@@ -673,6 +721,7 @@ export function createGame(mount, cfg, ui) {
     world.hazards.forEach((h) => dot(h, h.r * k, 'rgba(255,40,40,.4)'));
     world.obstacles.forEach((o) => dot(o, o.r * k, '#5a6aa0'));
     world.shrines.forEach((s) => dot(s, s.r * k, 'rgba(45,255,143,.45)'));
+    world.portals.forEach((s) => dot(s, Math.max(3, s.r * k), 'rgba(180,91,255,.8)'));
     world.homes.forEach((h) => dot(h, h.r * k, '#27c8ff'));
     // Arrow pointing to the nearest shrine when none is in view
     let near = null;
@@ -691,8 +740,8 @@ export function createGame(mount, cfg, ui) {
     const c = ui.full?.current;
     if (!c) return;
     const g = c.getContext('2d');
-    const k = c.width / (ARENA * 2);
-    const px = (v) => (v + ARENA) * k;
+    const k = c.width / (A * 2);
+    const px = (v) => (v + A) * k;
     g.fillStyle = 'rgba(5,8,18,.94)';
     g.fillRect(0, 0, c.width, c.height);
     g.strokeStyle = 'rgba(255,255,255,.25)';
@@ -707,6 +756,7 @@ export function createGame(mount, cfg, ui) {
     world.hazards.forEach((h) => disc(h, h.r * k, 'rgba(255,40,40,.4)'));
     world.obstacles.forEach((o) => disc(o, o.r * k, '#4a587f'));
     world.shrines.forEach((s) => disc(s, s.r * k + 3, 'rgba(45,255,143,.3)', '#2dff8f'));
+    world.portals.forEach((s) => disc(s, s.r * k + 2, 'rgba(180,91,255,.5)', '#b45bff'));
     world.homes.forEach((h) => disc(h, h.r * k + 3, 'rgba(39,200,255,.3)', '#27c8ff'));
     enemies.forEach((e) => disc(e, e.kind === 'boss' ? 6 : 2, '#ff5a6a'));
     if (remote && !remote.dead) {
@@ -1122,6 +1172,7 @@ export function createGame(mount, cfg, ui) {
         if (m.d && !remote.dead) {
           remote.dead = true;
           banner(remote.name + ' FELL', '#ff4fa3');
+          if (!(versus && performance.now() / 1000 - lastPvpOut < 5)) feed(remote.name + ' was killed by monsters', '#ff9a4a');
           particles.burst(remote.x, 2, remote.z, remote.color, 50, 12, 1.4);
           checkMatchEnd();
         } else if (!m.d && remote.dead) {
@@ -1144,6 +1195,7 @@ export function createGame(mount, cfg, ui) {
         const mine = m.by === 1;
         if (mine) gainCoins(m.coin); else if (!versus) gainCoins(Math.round(m.coin * 0.3));
         if (mine) P.mk++;
+        if (m.k === 'boss') feed((mine ? myName : remote?.name || 'PARTNER') + ' slayed the COLOSSUS', '#ffd24a');
         const bump = m.k === 'boss' ? 1 : 0.04;
         P.ult = Math.min(1, P.ult + (mine ? bump : bump / 2));
         ringEffect(m.x, m.z, (ENEMY_TYPES[m.k]?.r || 1) * 2.5, m.c);
@@ -1160,7 +1212,8 @@ export function createGame(mount, cfg, ui) {
         break;
       case 'pk':
         P.pk++;
-        gainCoins(150);
+        gainCoins(400);   // killing a player pays much more than a monster
+        feed(myName + ' killed ' + (remote?.name || 'ENEMY'), '#ffd24a');
         P.ult = Math.min(1, P.ult + 0.3);
         banner('YOU ELIMINATED ' + (remote?.name || 'THEM'), '#ffd24a');
         sound.level();
@@ -1198,10 +1251,11 @@ export function createGame(mount, cfg, ui) {
     for (const k of ['dash', 'dashTime', 'nova', 'q', 'shield', 'boostSpeed', 'boostPower', 'fire', 'hurt']) {
       P[k] = Math.max(0, P[k] - dt);
     }
+    portalCool = Math.max(0, portalCool - dt);
     abilities.update(dt);
     if (charging) charge = Math.min(1, charge + dt * 1.1);
 
-    if (!dead) updatePlayer(dt);
+    if (!dead) { updatePlayer(dt); useRifts(); }
     updateShots(dt);
     if (isGuest) updateProxies(dt); else updateHost(dt);
     updateEffects(dt);

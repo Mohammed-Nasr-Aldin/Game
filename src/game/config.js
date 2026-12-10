@@ -90,10 +90,15 @@ export const DIFFS = [
 
 export const ARENA = 285;                      // half size: 10x the area of the old 90
 // Two sanctuaries, one near each end of the arena (versus mode uses both)
-export const HOMES = [
-  { x: 0, z: 262, r: 11, dir: 1 },
-  { x: 0, z: -262, r: 11, dir: -1 },
+export const makeHomes = (arena) => [
+  { x: 0, z: arena - 23, r: 11, dir: 1 },
+  { x: 0, z: -(arena - 23), r: 11, dir: -1 },
 ];
+export const HOMES = makeHomes(ARENA);
+
+// Versus rooms use a smaller arena: a quarter of the area for two players, growing with the head count
+export const arenaFor = (mode, players) =>
+  mode === 'versus' ? Math.round(ARENA * Math.min(1, 0.5 * Math.sqrt(Math.max(2, players) / 2))) : ARENA;
 export const HOME = HOMES[0];
 
 // Player versus player: shots and abilities deal only this share of their damage to other players

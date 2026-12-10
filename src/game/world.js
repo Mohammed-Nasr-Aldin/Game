@@ -2,7 +2,7 @@
 //  world.js - huge arena, solid colliders, crystals, dust, sanctuary
 // =====================================================================
 import * as THREE from 'three';
-import { ARENA, HOMES } from './config.js';
+import { ARENA, makeHomes } from './config.js';
 import { mat } from './models.js';
 
 const CELL = 16;
@@ -77,15 +77,17 @@ export function buildProp(map, color) {
   return group;
 }
 
-export function buildWorld(scene, map, homeCount = 1) {
+export function buildWorld(scene, map, homeCount = 1, A = 285) {
+  const HOMES = makeHomes(A);
+  const density = (A / 285) * (A / 285);   // smaller arenas get proportionally fewer things
   const rand = seeded(map.id.length * 7919 + 13);
-  const size = ARENA * 2;
+  const size = A * 2;
   // Washed-out neon: pull each glow color toward gray so it is not blinding
   const calm = (c) => new THREE.Color(c).lerp(new THREE.Color(0x8a90a4), 0.4);
   const glowMats = map.glow.map((c) => mat(calm(c), 0.55));
 
   // Floor
-  const tex = floorTexture(map);
+  const tex = floorTexture(map, A / 16);
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(size, size),
     new THREE.MeshStandardMaterial({ color: new THREE.Color(map.floor).multiplyScalar(3.5), emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.08, roughness: 0.8, metalness: 0.2 }),
@@ -95,7 +97,7 @@ export function buildWorld(scene, map, homeCount = 1) {
 
   // Walls with neon edges
   const stone = mat(map.stone, 0, 0.7, 0.4);
-  for (const [x, z, w, d] of [[0, -ARENA - 1, size + 4, 2], [0, ARENA + 1, size + 4, 2], [-ARENA - 1, 0, 2, size], [ARENA + 1, 0, 2, size]]) {
+  for (const [x, z, w, d] of [[0, -A - 1, size + 4, 2], [0, A + 1, size + 4, 2], [-A - 1, 0, 2, size], [A + 1, 0, 2, size]]) {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 6, d), stone);
     wall.position.set(x, 3, z);
     const edge = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, d + 0.2), glowMats[1]);
@@ -122,7 +124,7 @@ export function buildWorld(scene, map, homeCount = 1) {
   };
 
   // Crystal pillars, drawn with instancing for speed
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < Math.round(650 * density); i++) {
     const r = 1.2 + rand() * 1.8;
     const p = spot(r);
     if (p) obstacles.push({ ...p, r, h: 3 + rand() * 5 });
@@ -188,7 +190,7 @@ export function buildWorld(scene, map, homeCount = 1) {
   // Hazard pools
   const hazardMat = new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.16, depthWrite: false });
   const hazardRim = mat(0xff3030, 0.9);
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < Math.round(110 * density); i++) {
     const r = 4 + rand() * 5;
     const p = spot(r);
     if (!p) continue;
@@ -200,6 +202,36 @@ export function buildWorld(scene, map, homeCount = 1) {
     rim.rotation.x = Math.PI / 2;
     rim.position.set(p.x, 0.1, p.z);
     scene.add(disc, rim);
+  }
+
+  // Space-time rifts: step in and you come out of another rift, never predictably
+  const portals = [];
+  const portalSpin = [];
+  const riftColor = 0xb45bff;
+  const riftRing = new THREE.MeshBasicMaterial({ color: riftColor, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+  const riftDisc = new THREE.MeshBasicMaterial({ color: 0x6a2fd0, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false });
+  const riftCount = Math.max(4, Math.round(12 * density));
+  for (let tries = 0; tries < 800 && portals.length < riftCount; tries++) {
+    const p = spot(3.6);
+    if (!p) continue;
+    if (portals.some((o) => Math.hypot(p.x - o.x, p.z - o.z) < 60)) continue;
+    if (shrines.some((o) => Math.hypot(p.x - o.x, p.z - o.z) < 25)) continue;
+    if (hazards.some((o) => Math.hypot(p.x - o.x, p.z - o.z) < o.r + 8)) continue;
+    const portal = { ...p, r: 3.4 };
+    portals.push(portal);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(portal.r, 40), riftDisc);
+    disc.rotation.x = -Math.PI / 2;
+    disc.position.set(p.x, 0.12, p.z);
+    const outer = new THREE.Mesh(new THREE.TorusGeometry(portal.r, 0.16, 8, 64), riftRing);
+    outer.rotation.x = Math.PI / 2;
+    outer.position.set(p.x, 0.25, p.z);
+    const inner = new THREE.Mesh(new THREE.TorusGeometry(portal.r * 0.55, 0.1, 8, 48), riftRing);
+    inner.rotation.x = Math.PI / 2;
+    inner.position.set(p.x, 0.3, p.z);
+    const swirl = new THREE.Mesh(new THREE.OctahedronGeometry(0.9), riftRing);
+    swirl.position.set(p.x, 2.2, p.z);
+    scene.add(disc, outer, inner, swirl);
+    portalSpin.push({ outer, inner, swirl });
   }
 
   // Sanctuaries: every wall is solid and the front is open
@@ -283,8 +315,8 @@ export function buildWorld(scene, map, homeCount = 1) {
         else o.z += o.z < b.z ? -pz : pz;
       }
     }
-    o.x = Math.max(-ARENA + r, Math.min(ARENA - r, o.x));
-    o.z = Math.max(-ARENA + r, Math.min(ARENA - r, o.z));
+    o.x = Math.max(-A + r, Math.min(A - r, o.x));
+    o.z = Math.max(-A + r, Math.min(A - r, o.z));
   }
 
   // Move in small steps so dashes and blinks cannot tunnel through walls
@@ -303,6 +335,12 @@ export function buildWorld(scene, map, homeCount = 1) {
 
   function animate(t) {
     spinners.forEach((s) => { s.rotation.y = t; });
+    portalSpin.forEach((p, i) => {
+      p.outer.rotation.z = t * 1.4 + i;
+      p.inner.rotation.z = -t * 2.2;
+      p.swirl.rotation.y = t * 3;
+      p.swirl.position.y = 2.2 + Math.sin(t * 2 + i) * 0.4;
+    });
     motes.forEach((m, i) => {
       m.position.set(Math.sin(t * 0.6 + i * 2) * 0.7, Math.sin(t * 1.1 + i) * 0.25, Math.cos(t * 0.5 + i * 2) * 0.7);
     });
@@ -310,5 +348,5 @@ export function buildWorld(scene, map, homeCount = 1) {
     hazardMat.opacity = 0.11 + Math.sin(t * 3) * 0.03;
   }
 
-  return { obstacles, hazards, shrines, homes, collide, move, blocked, animate };
+  return { obstacles, hazards, shrines, portals, arena: A, homes, collide, move, blocked, animate };
 }
